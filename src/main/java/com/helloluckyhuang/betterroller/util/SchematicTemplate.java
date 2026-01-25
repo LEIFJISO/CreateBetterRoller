@@ -1,0 +1,275 @@
+package com.helloluckyhuang.betterroller.util;
+
+import com.helloluckyhuang.betterroller.CreateBetterRoller;
+import com.simibubi.create.AllBlocks;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.*;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.Property;
+
+import java.io.BufferedInputStream;
+import java.io.DataInputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.zip.GZIPInputStream;
+
+public class SchematicTemplate {
+    protected VoxelGrid voxelGrid;
+
+    public int getHeightOffset() {
+        return heightOffset;
+    }
+
+    protected int heightOffset = -1;
+
+    public SchematicTemplate(Path path, int heightOffset) {
+        try (DataInputStream stream = new DataInputStream(new BufferedInputStream(
+                new GZIPInputStream(Files.newInputStream(path, StandardOpenOption.READ))))) {
+            CompoundTag rootTag = NbtIo.read(stream, NbtAccounter.create(0x20000000L));
+            voxelGrid = parseStructureNBT(rootTag);
+        } catch (Exception e) {
+            CreateBetterRoller.LOGGER.error("load err", e);
+        }
+
+        this.heightOffset = heightOffset;
+
+        searchDeck();
+    }
+
+    public SchematicTemplate(CompoundTag nbt, int heightOffset) {
+        voxelGrid = parseStructureNBT(nbt);
+
+        this.heightOffset = heightOffset;
+
+        searchDeck();
+    }
+
+    public int getWidth() {return voxelGrid.getWidth();}
+    public int getHeight() {return voxelGrid.getHeight();}
+    public int getDepth() {return voxelGrid.getDepth();}
+
+    public int getUpperBound() {
+        return voxelGrid.getHeight() - heightOffset + 1;
+    }
+
+    public int getLowerBound() {
+        return -(heightOffset + 1);
+    }
+
+    // 坐标系原点在z方向中心方块的方块坐标处
+    public BlockState getBlockState(double x, double y, double z) {
+        // 映射回原始体素坐标
+        // 原始X坐标由曲线参数决定
+        int originalX = (int) Math.floor(x) % getWidth();
+
+        // 原始Y和Z坐标由局部坐标决定（考虑网格中心）
+        int originalY = (int) Math.ceil(y + heightOffset);  // 从路面高度计y坐标
+        int originalZ = (int) Math.floor(z + getDepth() / 2.0);
+
+        // 重复最底层方块
+        if (originalY < 0)
+            originalY = 0;
+
+        return voxelGrid.getBlockState(originalX, originalY, originalZ);
+    }
+
+    private void searchDeck() {
+        var palette = voxelGrid.getPalette();
+
+        for (int i = 0; i < voxelGrid.getWidth(); i++) {
+            for (int j = 0; j < voxelGrid.getHeight(); j++) {
+                for (int k = 0; k < voxelGrid.getDepth(); k++) {
+                    int index = voxelGrid.getVoxel(i, j, k);
+                    if (index != -1 && palette.get(index).is(AllBlocks.TRACK)) {
+                        heightOffset = j;
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * 解析结构 NBT 数据
+     */
+    private VoxelGrid parseStructureNBT(CompoundTag rootTag) {
+        if (rootTag == null) return null;
+
+        // 读取基本信息
+        ListTag sizeTag = rootTag.getList("size", Tag.TAG_INT);
+        int x = sizeTag.getInt(0), y = sizeTag.getInt(1), z = sizeTag.getInt(2);
+        BlockPos size = new BlockPos(x, y, z);
+
+        // 解析调色板
+        List<BlockState> palette = parsePalette(rootTag.getList("palette", Tag.TAG_COMPOUND));
+
+        // 解析方块数据并构建体素网格
+        int[][][] voxelGrid = parseBlocks(rootTag.getList("blocks", Tag.TAG_COMPOUND), size);
+
+        if (size.getZ() > size.getX())
+            size = new BlockPos(size.getZ(), size.getY(), size.getX());
+
+        return new VoxelGrid(palette, voxelGrid, size);
+    }
+
+    /**
+     * 解析调色板
+     */
+    private List<BlockState> parsePalette(ListTag paletteTag) {
+        List<BlockState> palette = new ArrayList<>();
+
+        // 索引 0 总是代表空位
+        palette.add(Blocks.STRUCTURE_VOID.defaultBlockState());
+
+        for (int i = 0; i < paletteTag.size(); i++) {
+            CompoundTag blockTag = paletteTag.getCompound(i);
+            BlockState blockState = parseBlockState(blockTag);
+            palette.add(blockState);
+        }
+
+        return palette;
+    }
+
+    /**
+     * 解析单个方块状态
+     */
+    private BlockState parseBlockState(CompoundTag blockTag) {
+        try {
+            String blockName = blockTag.getString("Name");
+            ResourceLocation blockId = ResourceLocation.parse(blockName);
+            Block block = BuiltInRegistries.BLOCK.get(blockId);
+
+            BlockState blockState = block.defaultBlockState();
+
+            // 解析方块属性（如果有）
+            if (blockTag.contains("Properties", Tag.TAG_COMPOUND)) {
+                CompoundTag propertiesTag = blockTag.getCompound("Properties");
+                blockState = applyProperties(blockState, propertiesTag);
+            }
+
+            return blockState;
+        } catch (Exception e) {
+            CreateBetterRoller.LOGGER.error(e.getMessage());
+            return Blocks.AIR.defaultBlockState();
+        }
+    }
+
+    /**
+     * 应用方块属性
+     */
+    private BlockState applyProperties(BlockState blockState, CompoundTag propertiesTag) {
+        BlockState resultState = blockState;
+
+        for (String propertyName : propertiesTag.getAllKeys()) {
+            String propertyValue = propertiesTag.getString(propertyName);
+
+            // 查找对应的方块属性
+            Optional<Property<?>> property = findProperty(blockState, propertyName);
+
+            if (property.isPresent()) {
+                resultState = setPropertyValue(resultState, property.get(), propertyValue);
+            }
+        }
+
+        return resultState;
+    }
+
+    /**
+     * 查找方块属性
+     */
+    private Optional<Property<?>> findProperty(BlockState blockState, String propertyName) {
+        return blockState.getProperties().stream()
+                .filter(prop -> prop.getName().equals(propertyName))
+                .findFirst();
+    }
+
+    /**
+     * 设置方块属性值
+     */
+    private <T extends Comparable<T>> BlockState setPropertyValue(
+            BlockState blockState, Property<T> property, String value) {
+
+        Optional<T> propertyValue = property.getValue(value);
+        if (propertyValue.isPresent()) {
+            return blockState.setValue(property, propertyValue.get());
+        } else {
+            throw new IllegalArgumentException(
+                    "无效的属性值: " + value + " 对于属性: " + property.getName());
+        }
+    }
+
+    /**
+     * 解析方块数据并构建体素网格
+     */
+    private int[][][] parseBlocks(ListTag blocksTag, BlockPos size) {
+        int[][][] voxelGrid = new int[size.getX()][size.getY()][size.getZ()];
+
+        // 初始化网格为 -1（空气）
+        for (int x = 0; x < size.getX(); x++) {
+            for (int y = 0; y < size.getY(); y++) {
+                for (int z = 0; z < size.getZ(); z++) {
+                    voxelGrid[x][y][z] = 0;
+                }
+            }
+        }
+
+        // 填充实际方块
+        for (int i = 0; i < blocksTag.size(); i++) {
+            CompoundTag blockTag = blocksTag.getCompound(i);
+
+            // 读取位置
+            ListTag posTag = blockTag.getList("pos", Tag.TAG_INT);
+            int x = posTag.getInt(0);
+            int y = posTag.getInt(1);
+            int z = posTag.getInt(2);
+
+            // 读取调色板索引
+            int state = blockTag.getInt("state");
+
+            // 确保位置在范围内
+            if (x >= 0 && x < size.getX() && y >= 0 && y < size.getY() && z >= 0 && z < size.getZ()) {
+                voxelGrid[x][y][z] = state + 1;
+            }
+        }
+
+        if (size.getZ() > size.getX()) {
+            voxelGrid = transposeXZ(voxelGrid);
+        }
+
+        return voxelGrid;
+    }
+
+    private static int[][][] transposeXZ(int[][][] original) {
+        if (original == null || original.length == 0) {
+            return new int[0][0][0];
+        }
+
+        // 获取原始数组的维度大小
+        int depth = original.length;          // 第0维度大小（i）
+        int rows = original[0].length;        // 第1维度大小（j）
+        int cols = original[0][0].length;     // 第2维度大小（k）
+
+        // 创建转置后的数组，维度为 [cols][rows][depth]
+        int[][][] transposed = new int[cols][rows][depth];
+
+        // 执行转置操作
+        for (int i = 0; i < depth; i++) {
+            for (int j = 0; j < rows; j++) {
+                for (int k = 0; k < cols; k++) {
+                    // 将 original[i][j][k] 赋值给 transposed[k][j][i]
+                    transposed[k][j][i] = original[i][j][k];
+                }
+            }
+        }
+
+        return transposed;
+    }
+}

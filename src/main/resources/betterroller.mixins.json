@@ -1,0 +1,15 @@
+{
+  "required": true,
+  "package": "com.helloluckyhuang.betterroller.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "RollerBlockEntityMixin",
+    "RollerMovementBehaviourMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  },
+  "overwrites": {
+    "requireAnnotations": true
+  }
+}
