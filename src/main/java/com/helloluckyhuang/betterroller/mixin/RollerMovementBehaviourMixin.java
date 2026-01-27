@@ -14,7 +14,6 @@ import com.simibubi.create.content.trains.track.BezierConnection;
 import com.simibubi.create.foundation.item.ItemHelper;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.nbt.NbtUtils;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.item.ItemStack;
@@ -25,9 +24,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.items.IItemHandler;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
-import org.spongepowered.asm.mixin.gen.Invoker;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -134,7 +131,7 @@ public class RollerMovementBehaviourMixin {
 
                     var vec = testPoint.subtract(nearest0);
 
-                    double localY = vec.dot(normal0) - 0.05;
+                    double localY = vec.dot(normal0) - 0.15;
                     double localZ = vec.dot(binormal0);
 
                     // 根据标架下坐标,从模板结构找到对应方块,并且放置
@@ -158,7 +155,7 @@ public class RollerMovementBehaviourMixin {
 
                     var vec = testPoint.subtract(nearest0);
 
-                    double localY = vec.dot(normal0) - 0.05;
+                    double localY = vec.dot(normal0) - 0.15;
                     double localZ = vec.dot(binormal0);
 
                     BlockState blockState = structureTemplate.getBlockState(localX, localY, localZ);
@@ -340,6 +337,8 @@ public class RollerMovementBehaviourMixin {
         }
 
         level.setBlockAndUpdate(targetPos, toPlace);
+        BlockState updatedState = Block.updateFromNeighbourShapes(level.getBlockState(targetPos), level, targetPos);
+        level.setBlock(targetPos, updatedState, 3);
         return true;
     }
 }
