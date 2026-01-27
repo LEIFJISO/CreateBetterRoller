@@ -84,29 +84,30 @@ public class CurveRoute {
     }
 
     public Frame getFrame(Vec3 queryPoint) {
-        Vec3 p = new Vec3(queryPoint.x, 0, queryPoint.z);
+        try {
+            Vec3 p = new Vec3(queryPoint.x, 0, queryPoint.z);
 
-        // 1. 寻找最近的样本点
-        SamplePoint best = findNearestNeighbor(kdTreeRoot, p, 0, null);
+            // 1. 寻找最近的样本点
+            SamplePoint best = findNearestNeighbor(kdTreeRoot, p, 0, null);
 
-        // 2. 在同一个片段上寻找第二近的点（用于插值）
-        SamplePoint secondBest = findSecondNearestOnSameSegment(best, p);
+            // 2. 在同一个片段上寻找第二近的点（用于插值）
+            SamplePoint secondBest = findSecondNearestOnSameSegment(best, p);
 
-        if (best != null && secondBest != null) {
-            // 计算投影插值比例
-            Vec3 line = secondBest.position.subtract(best.position);
-            double lineLenSq = line.lengthSqr();
-            double factor = 0;
-            if (lineLenSq > 1e-6) {
-                factor = p.subtract(best.position).dot(line) / lineLenSq;
-            }
-            factor = Math.max(0, Math.min(1, factor));
+            if (best != null && secondBest != null) {
+                // 计算投影插值比例
+                Vec3 line = secondBest.position.subtract(best.position);
+                double lineLenSq = line.lengthSqr();
+                double factor = 0;
+                if (lineLenSq > 1e-6) {
+                    factor = p.subtract(best.position).dot(line) / lineLenSq;
+                }
+                factor = Math.max(0, Math.min(1, factor));
 
-            // 插值计算结果
-            Vec3 nearestPos = best.position.add(line.scale(factor));
-            Vec3 nearestTan = best.tangent.add(secondBest.tangent.subtract(best.tangent).scale(factor)).normalize();
-            double finalU = best.u + (secondBest.u - best.u) * factor;
-            double finalT = best.globalT + (secondBest.globalT - best.globalT) * factor;
+                // 插值计算结果
+                Vec3 nearestPos = best.position.add(line.scale(factor));
+                Vec3 nearestTan = best.tangent.add(secondBest.tangent.subtract(best.tangent).scale(factor)).normalize();
+                double finalU = best.u + (secondBest.u - best.u) * factor;
+                double finalT = best.globalT + (secondBest.globalT - best.globalT) * factor;
 
 //            System.out.println("--- Nearest Point Found ---");
 //            System.out.println("Segment Index: " + best.segmentIndex);
@@ -117,12 +118,15 @@ public class CurveRoute {
 //            System.out.println("Point In Curve: " + segments.get(best.segmentIndex).getPointAt(finalU));
 //            System.out.println();
 
-            // 这里寻找的曲线上最近点不是真正三维中的最近点
-            // 是忽略y坐标，仅考虑xz平面的最近点
-            // 这样得到的结果更加合理
-            Vec3 resultPos = segments.get(best.segmentIndex).getPointAt(finalU);
+                // 这里寻找的曲线上最近点不是真正三维中的最近点
+                // 是忽略y坐标，仅考虑xz平面的最近点
+                // 这样得到的结果更加合理
+                Vec3 resultPos = segments.get(best.segmentIndex).getPointAt(finalU);
 
-            return new Frame(resultPos, nearestTan, finalT, finalU, best.segmentIndex);
+                return new Frame(resultPos, nearestTan, finalT, finalU, best.segmentIndex);
+            }
+        } catch (Exception e) {
+            return null;
         }
 
         return null;
