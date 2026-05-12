@@ -5,25 +5,28 @@ import com.helloluckyhuang.betterroller.util.RollerTrainTracker;
 import com.helloluckyhuang.betterroller.util.SchematicTemplate;
 import com.simibubi.create.AllDataComponents;
 import com.simibubi.create.AllItems;
-import com.simibubi.create.AllTags;
 import com.simibubi.create.content.contraptions.actors.roller.RollerMovementBehaviour;
 import com.simibubi.create.content.contraptions.behaviour.MovementContext;
 import com.simibubi.create.content.kinetics.base.BlockBreakingMovementBehaviour;
 import com.simibubi.create.content.schematics.requirement.ItemRequirement;
 import com.simibubi.create.content.trains.track.BezierConnection;
 import com.simibubi.create.foundation.item.ItemHelper;
+import net.createmod.catnip.nbt.NBTHelper;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.nbt.NbtUtils;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.LevelEvent;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.FallingBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.items.IItemHandler;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -32,10 +35,17 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.function.BiConsumer;
 
 @Mixin(RollerMovementBehaviour.class)
-public class RollerMovementBehaviourMixin {
+public abstract class RollerMovementBehaviourMixin {
+    @Shadow
+    protected abstract void destroyBlock(MovementContext context, BlockPos breakingPos);
+
     @Unique
     String createBetterRoller211$schematicName = "";
 
@@ -50,50 +60,118 @@ public class RollerMovementBehaviourMixin {
 
     @Inject(method = "visitNewPosition", at = @At("HEAD"), cancellable = true)
     public void visitNewPosition(MovementContext context, BlockPos pos, CallbackInfo ci) {
+        ItemStack item = createBetterRoller211$getFilterItem(context);
+        if (!item.is(AllItems.SCHEMATIC))
+            return;
+
         Level world = context.world;
         BlockState stateVisited = world.getBlockState(pos);
         if (!stateVisited.isRedstoneConductor(world, pos))
             ((BlockBreakingMovementBehaviour) (Object) this).damageEntities(context, pos, world);
-        if (world.isClientSide)
+        if (world.isClientSide) {
             ci.cancel();
+            return;
+        }
 
-        // 蓝图铺路
-        var item = ItemStack.parseOptional(context.world.registryAccess(), context.blockEntityData.getCompound("Filter"));
-        if (item.is(AllItems.SCHEMATIC)) {
-            // 配置蓝图和路线
-            createBetterRoller211$loadSchematic(ci, item);
+        if (!createBetterRoller211$loadSchematic(item)) {
+            ci.cancel();
+            return;
+        }
+
+        createBetterRoller211$loadCurve(context);
+
+        List<BlockPos> positionsToBreak = createBetterRoller211$getSchematicPositionsToBreak(context, pos,
+                createBetterRoller211$curve, createBetterRoller211$template, world);
+        if (!positionsToBreak.isEmpty()) {
+            createBetterRoller211$scheduleSchematicBreaking(context, pos, positionsToBreak);
+            ci.cancel();
+            return;
+        }
+
+        createBetterRoller211$triggerSchematicPaver(context, pos, createBetterRoller211$curve,
+                createBetterRoller211$template, world);
+        ci.cancel();
+    }
+
+    @Inject(method = "onBlockBroken", at = @At("HEAD"), cancellable = true)
+    protected void onBlockBroken(MovementContext context, BlockPos pos, BlockState brokenState, CallbackInfo ci) {
+        ItemStack item = createBetterRoller211$getFilterItem(context);
+        if (!item.is(AllItems.SCHEMATIC))
+            return;
+        if (!context.data.contains("ReferencePos"))
+            return;
+
+        if (brokenState.getBlock() instanceof FallingBlock) {
+            context.data.putInt("WaitingTicks", 10);
+            context.data.put("LastPos", NbtUtils.writeBlockPos(pos));
+            context.stall = true;
+        }
+
+        BlockPos referencePos = NBTHelper.readBlockPos(context.data, "ReferencePos");
+        if (createBetterRoller211$loadSchematic(item)) {
             createBetterRoller211$loadCurve(context);
+            for (BlockPos otherPos : createBetterRoller211$getSchematicPositionsToBreak(context, referencePos,
+                    createBetterRoller211$curve, createBetterRoller211$template, context.world)) {
+                if (!otherPos.equals(pos))
+                    destroyBlock(context, otherPos);
+            }
+            createBetterRoller211$triggerSchematicPaver(context, referencePos, createBetterRoller211$curve,
+                    createBetterRoller211$template, context.world);
+        }
 
-            createBetterRoller211$paveSchematic(context, pos, createBetterRoller211$curve, createBetterRoller211$template, world);
+        context.data.remove("ReferencePos");
+        ci.cancel();
+    }
 
-            ci.cancel();
+    @Unique
+    private ItemStack createBetterRoller211$getFilterItem(MovementContext context) {
+        return ItemStack.parseOptional(context.world.registryAccess(), context.blockEntityData.getCompound("Filter"));
+    }
+
+    @Unique
+    private void createBetterRoller211$triggerSchematicPaver(MovementContext context, BlockPos pos, CurveRoute route,
+                                                             SchematicTemplate structureTemplate, Level world) {
+        if (createBetterRoller211$paveSchematic(context, pos, route, structureTemplate, world)) {
+            context.data.putInt("WaitingTicks", 2);
+            context.data.put("LastPos", NbtUtils.writeBlockPos(pos));
+            context.stall = true;
         }
     }
 
     @Unique
-    private void createBetterRoller211$paveSchematic(MovementContext context, BlockPos pos, CurveRoute route, SchematicTemplate structureTemplate, Level world) {
+    private boolean createBetterRoller211$paveSchematic(MovementContext context, BlockPos pos, CurveRoute route,
+                                                        SchematicTemplate structureTemplate, Level world) {
+        final boolean[] placedAnyBlock = {false};
+        createBetterRoller211$forEachSchematicTarget(pos, route, structureTemplate, world, (blockPos, blockState) -> {
+            if (createBetterRoller211$myTryFill(context, blockPos, blockState) == createBetterRoller211$PaveResult.SUCCESS)
+                placedAnyBlock[0] = true;
+        });
+        return placedAnyBlock[0];
+    }
+
+    @Unique
+    private void createBetterRoller211$forEachSchematicTarget(BlockPos pos, CurveRoute route,
+                                                              SchematicTemplate structureTemplate, Level world,
+                                                              BiConsumer<BlockPos, BlockState> consumer) {
         if (structureTemplate == null)
             return;
-
         if (structureTemplate.getHeightOffset() == -1)
             return;
 
         for (int x = -1; x < 2; x++) {
             for (int z = -1; z < 2; z++) {
-                // 获取一个线上点
-                var testPoint0 = new Vec3(pos.getX()+x+0.55, 80, pos.getZ()+z+0.55);
+                Vec3 testPoint0 = new Vec3(pos.getX() + x + 0.55, 80, pos.getZ() + z + 0.55);
                 CurveRoute.Frame frame = route.getFrame(testPoint0);
 
                 if (frame == null)
                     return;
 
-                var nearest0 = frame.nearestPoint;
-
-                var normal0 = frame.normal0;
-                var binormal0 = frame.binormal0;
+                Vec3 nearest0 = frame.nearestPoint;
+                Vec3 normal0 = frame.normal0;
+                Vec3 binormal0 = frame.binormal0;
 
                 double localX = 0;
-                var seg = route.getSegment(frame.segmentIndex);
+                CurveRoute.CurveSegment seg = route.getSegment(frame.segmentIndex);
                 if (seg instanceof CurveRoute.BezierSegment curve) {
                     double length = curve.getLength();
                     localX = frame.localU * length;
@@ -102,70 +180,117 @@ public class RollerMovementBehaviourMixin {
                     double s = (length - l) / 2;
                     if (localX < s)
                         localX = 0;
-                    else if (localX >= s && localX < l+s)
+                    else if (localX >= s && localX < l + s)
                         localX = localX - s;
                     else
-                        localX = structureTemplate.getWidth()-1;
+                        localX = structureTemplate.getWidth() - 1;
                 } else if (seg instanceof CurveRoute.LineSegment line) {
                     Vec3 dir = line.end.subtract(line.start);
                     int a = Mth.equal(dir.x, 0) ? 0 : dir.x > 0 ? 1 : -1;
                     int b = Mth.equal(dir.z, 0) ? 0 : dir.z > 0 ? 1 : -1;
-                    localX = Math.abs(a*nearest0.x+b*nearest0.z)/Math.sqrt(a*a+b*b);
+                    localX = Math.abs(a * nearest0.x + b * nearest0.z) / Math.sqrt(a * a + b * b);
                     if (frame.localU > 0.95)
-                        localX = structureTemplate.getWidth()-1;
+                        localX = structureTemplate.getWidth() - 1;
                     else if (frame.localU < 0.05)
                         localX = 0;
                 }
 
-//                if (x == 0 && z == 0) {
-//                    System.out.println("nearest0: " + nearest0);
-//                    System.out.println("test0: " + testPoint0);
-//
-//                    System.out.println("localX: " + localX);
-//                }
-
                 for (int oy = structureTemplate.getLowerBound(); oy <= structureTemplate.getUpperBound(); oy++) {
                     int y = oy + (int) nearest0.y;
-                    var testPoint = new Vec3(pos.getX()+x+0.55, y, pos.getZ()+z+0.55);
-                    var blockPos = BlockPos.containing(testPoint);
+                    Vec3 testPoint = new Vec3(pos.getX() + x + 0.55, y, pos.getZ() + z + 0.55);
+                    BlockPos blockPos = BlockPos.containing(testPoint);
 
-                    var vec = testPoint.subtract(nearest0);
-
+                    Vec3 vec = testPoint.subtract(nearest0);
                     double localY = vec.dot(normal0) - 0.15;
                     double localZ = vec.dot(binormal0);
 
-                    // 根据标架下坐标,从模板结构找到对应方块,并且放置
                     BlockState blockState = structureTemplate.getBlockState(localX, localY, localZ);
-                    Block organize = world.getBlockState(blockPos).getBlock();
-                    if (blockState != null && !blockState.is(organize)) {
-//                        world.setBlock(blockPos, blockState, 3);
-                        createBetterRoller211$myTryFill(context, blockPos, blockState);
-                    }
+                    if (createBetterRoller211$shouldTryPlace(blockState, world, blockPos))
+                        consumer.accept(blockPos, blockState);
                 }
-                // 向下填充地基直到遇到支撑方块(隧道不考虑向下填充地基)
+
                 for (int oy = structureTemplate.getLowerBound() - 1; oy > structureTemplate.getLowerBound() - 100; oy--) {
                     int y = oy + (int) nearest0.y;
+                    Vec3 testPoint = new Vec3(pos.getX() + x + 0.55, y, pos.getZ() + z + 0.55);
+                    BlockPos blockPos = BlockPos.containing(testPoint);
 
-                    var testPoint = new Vec3(pos.getX()+x+0.55, y, pos.getZ()+z+0.55);
-                    var blockPos = BlockPos.containing(testPoint);
-
-                    if (world.getBlockState(blockPos).isFaceSturdy(world, blockPos, Direction.UP)) {
+                    if (world.getBlockState(blockPos).isFaceSturdy(world, blockPos, Direction.UP))
                         break;
-                    }
 
-                    var vec = testPoint.subtract(nearest0);
-
+                    Vec3 vec = testPoint.subtract(nearest0);
                     double localY = vec.dot(normal0) - 0.15;
                     double localZ = vec.dot(binormal0);
 
                     BlockState blockState = structureTemplate.getBlockState(localX, localY, localZ);
-                    if (blockState != null) {
-//                        world.setBlock(blockPos, blockState, 3);
-                        createBetterRoller211$myTryFill(context, blockPos, blockState);
-                    }
+                    if (createBetterRoller211$shouldTryPlace(blockState, world, blockPos))
+                        consumer.accept(blockPos, blockState);
                 }
             }
         }
+    }
+
+    @Unique
+    private boolean createBetterRoller211$shouldTryPlace(BlockState blockState, Level world, BlockPos blockPos) {
+        if (blockState == null || blockState.isAir() || blockState.is(Blocks.STRUCTURE_VOID))
+            return false;
+        return !blockState.is(world.getBlockState(blockPos).getBlock());
+    }
+
+    @Unique
+    private List<BlockPos> createBetterRoller211$getSchematicPositionsToBreak(MovementContext context, BlockPos pos,
+                                                                               CurveRoute route,
+                                                                               SchematicTemplate structureTemplate,
+                                                                               Level world) {
+        List<BlockPos> positions = new ArrayList<>();
+        Set<BlockPos> seen = new HashSet<>();
+        createBetterRoller211$forEachSchematicTarget(pos, route, structureTemplate, world, (blockPos, blockState) -> {
+            if (!seen.add(blockPos))
+                return;
+            if (createBetterRoller211$needsBreakingBeforeFill(context, blockPos, blockState))
+                positions.add(blockPos);
+        });
+        return positions;
+    }
+
+    @Unique
+    private boolean createBetterRoller211$needsBreakingBeforeFill(MovementContext context, BlockPos targetPos, BlockState toPlace) {
+        Level level = context.world;
+        if (!level.isLoaded(targetPos))
+            return false;
+        BlockState existing = level.getBlockState(targetPos);
+        if (existing.is(toPlace.getBlock()))
+            return false;
+        if (createBetterRoller211$canReplaceLikeRoller(level, targetPos, existing))
+            return false;
+        return ((RollerMovementBehaviour) (Object) this).canBreak(level, targetPos, existing);
+    }
+
+    @Unique
+    private boolean createBetterRoller211$canReplaceLikeRoller(Level level, BlockPos targetPos, BlockState existing) {
+        return existing.is(BlockTags.LEAVES) || existing.canBeReplaced()
+                || (existing.getCollisionShape(level, targetPos).isEmpty() && !existing.is(BlockTags.PORTALS));
+    }
+
+    @Unique
+    private void createBetterRoller211$scheduleSchematicBreaking(MovementContext context, BlockPos referencePos,
+                                                                 List<BlockPos> positionsToBreak) {
+        BlockPos argMax = null;
+        double max = -1;
+        for (BlockPos toBreak : positionsToBreak) {
+            float hardness = context.world.getBlockState(toBreak)
+                    .getDestroySpeed(context.world, toBreak);
+            if (hardness < max)
+                continue;
+            max = hardness;
+            argMax = toBreak;
+        }
+
+        if (argMax == null)
+            return;
+
+        context.data.put("ReferencePos", NbtUtils.writeBlockPos(referencePos));
+        context.data.put("BreakingPos", NbtUtils.writeBlockPos(argMax));
+        context.stall = true;
     }
 
     @Unique
@@ -174,33 +299,23 @@ public class RollerMovementBehaviourMixin {
         RollerTrainTracker.TrainRouteInfo routeInfo = tracker.getTrainRouteInfo();
 
         if (routeInfo != null) {
-            // 获取前方n格内的所有轨道段
-            List<RollerTrainTracker.TrackSegment> forwardSegments =
-                    tracker.getForwardSegments(200.0);
+            List<RollerTrainTracker.TrackSegment> forwardSegments = tracker.getForwardSegments(200.0);
 
             long curveInfo = 0;
             for (RollerTrainTracker.TrackSegment segment : forwardSegments) {
                 if (!segment.isCurve) {
-                    segment.getEndPoints();
                     Vec3 p0 = segment.getEndPoints().getFirst();
                     Vec3 p1 = segment.getEndPoints().getSecond();
                     curveInfo += p0.hashCode() + p1.hashCode();
                 } else {
                     BezierConnection bc = segment.bezierConnection;
-                    // 获取曲线信息
                     Vec3 p0 = bc.starts.getFirst();
                     Vec3 p3 = bc.starts.getSecond();
-                    Vec3 axis1 = bc.axes.getFirst()
-                            .normalize();
-                    Vec3 axis2 = bc.axes.getSecond()
-                            .normalize();
-
+                    Vec3 axis1 = bc.axes.getFirst().normalize();
+                    Vec3 axis2 = bc.axes.getSecond().normalize();
                     double handleLength = bc.getHandleLength();
-
-                    Vec3 p1 = axis1.scale(handleLength)
-                            .add(p0);
-                    Vec3 p2 = axis2.scale(handleLength)
-                            .add(p3);
+                    Vec3 p1 = axis1.scale(handleLength).add(p0);
+                    Vec3 p2 = axis2.scale(handleLength).add(p3);
 
                     curveInfo += p0.hashCode() + p1.hashCode() + p2.hashCode() + p3.hashCode();
                 }
@@ -212,11 +327,10 @@ public class RollerMovementBehaviourMixin {
                 for (int i = 0; i < forwardSegments.size(); i++) {
                     RollerTrainTracker.TrackSegment segment = forwardSegments.get(i);
                     if (!segment.isCurve) {
-                        segment.getEndPoints();
                         Vec3 p0 = segment.getEndPoints().getFirst();
                         Vec3 p1 = segment.getEndPoints().getSecond();
                         for (int j = i; j < forwardSegments.size(); j++) {
-                            if (j == forwardSegments.size()-1 || forwardSegments.get(j+1).isCurve) {
+                            if (j == forwardSegments.size() - 1 || forwardSegments.get(j + 1).isCurve) {
                                 p1 = forwardSegments.get(j).getEndPoints().getSecond();
                                 i = j;
                                 break;
@@ -225,20 +339,13 @@ public class RollerMovementBehaviourMixin {
                         createBetterRoller211$curve.addSegment(new CurveRoute.LineSegment(p0, p1));
                     } else {
                         BezierConnection bc = segment.bezierConnection;
-                        // 获取曲线信息
                         Vec3 p0 = bc.starts.getFirst();
                         Vec3 p3 = bc.starts.getSecond();
-                        Vec3 axis1 = bc.axes.getFirst()
-                                .normalize();
-                        Vec3 axis2 = bc.axes.getSecond()
-                                .normalize();
-
+                        Vec3 axis1 = bc.axes.getFirst().normalize();
+                        Vec3 axis2 = bc.axes.getSecond().normalize();
                         double handleLength = bc.getHandleLength();
-
-                        Vec3 p1 = axis1.scale(handleLength)
-                                .add(p0);
-                        Vec3 p2 = axis2.scale(handleLength)
-                                .add(p3);
+                        Vec3 p1 = axis1.scale(handleLength).add(p0);
+                        Vec3 p2 = axis2.scale(handleLength).add(p3);
 
                         createBetterRoller211$curve.addSegment(new CurveRoute.BezierSegment(p0, p1, p2, p3));
                     }
@@ -248,15 +355,15 @@ public class RollerMovementBehaviourMixin {
     }
 
     @Unique
-    private void createBetterRoller211$loadSchematic(CallbackInfo ci, ItemStack item) {
+    private boolean createBetterRoller211$loadSchematic(ItemStack item) {
         if (!item.has(AllDataComponents.SCHEMATIC_ANCHOR) || !item.has(AllDataComponents.SCHEMATIC_DEPLOYED))
-            ci.cancel();
+            return false;
 
         String schematic = item.get(AllDataComponents.SCHEMATIC_FILE);
         String owner = item.get(AllDataComponents.SCHEMATIC_OWNER);
 
         if (schematic == null || owner == null)
-            ci.cancel();
+            return false;
 
         String schematicName = owner + ":" + schematic;
         if (!schematicName.equals(this.createBetterRoller211$schematicName)) {
@@ -271,23 +378,23 @@ public class RollerMovementBehaviourMixin {
             }
 
             if (!Files.exists(path)) {
-                ci.cancel();
+                this.createBetterRoller211$template = null;
+                this.createBetterRoller211$schematicName = "";
+                return false;
             }
 
             this.createBetterRoller211$template = new SchematicTemplate(path, 0);
             this.createBetterRoller211$schematicName = schematicName;
         }
+        return true;
     }
 
     @Unique
     private static boolean createBetterRoller211$extractItemForBlock(BlockState blockState, IItemHandler storage) {
-        // 获取BlockState对应的物品需求
         ItemRequirement requirement = ItemRequirement.of(blockState, null);
-        if (requirement.isEmpty() || requirement.isInvalid()) {
+        if (requirement.isEmpty() || requirement.isInvalid())
             return false;
-        }
 
-        // 提取所需物品
         for (ItemRequirement.StackRequirement required : requirement.getRequiredItems()) {
             ItemStack extracted = ItemHelper.extract(
                     storage,
@@ -296,49 +403,36 @@ public class RollerMovementBehaviourMixin {
                     required.stack.getCount(),
                     false
             );
-            if (extracted.isEmpty()) {
-                return false; // 物品不足
-            }
+            if (extracted.isEmpty())
+                return false;
         }
 
         return true;
     }
 
     @Unique
-    private boolean createBetterRoller211$myTryFill(MovementContext context, BlockPos targetPos, BlockState toPlace) {
+    private createBetterRoller211$PaveResult createBetterRoller211$myTryFill(MovementContext context, BlockPos targetPos, BlockState toPlace) {
         Level level = context.world;
         if (!level.isLoaded(targetPos))
-            return false;
+            return createBetterRoller211$PaveResult.FAIL;
         BlockState existing = level.getBlockState(targetPos);
         if (existing.is(toPlace.getBlock()))
-            return false;
+            return createBetterRoller211$PaveResult.PASS;
+        if (!createBetterRoller211$canReplaceLikeRoller(level, targetPos, existing))
+            return createBetterRoller211$PaveResult.FAIL;
 
-        // 检查方块破坏速度（-1表示不可破坏）
-        if (existing.getDestroySpeed(level, targetPos) == -1) {
-            return false;
-        }
-        // 检查是否在不可破坏标签中
-        if (AllTags.AllBlockTags.NON_BREAKABLE.matches(existing)) {
-            return false;
-        }
-
-        if (existing.is(BlockTags.PORTALS)) {
-            return false;
-        }
-
-        var storage = context.contraption.getStorage().getAllItems();
+        IItemHandler storage = context.contraption.getStorage().getAllItems();
         boolean success = createBetterRoller211$extractItemForBlock(toPlace, storage);
-
         if (!success)
-            return false;
-
-        if (!existing.isAir()) {
-            level.levelEvent(LevelEvent.PARTICLES_DESTROY_BLOCK, targetPos, Block.getId(existing));
-        }
+            return createBetterRoller211$PaveResult.FAIL;
 
         level.setBlockAndUpdate(targetPos, toPlace);
         BlockState updatedState = Block.updateFromNeighbourShapes(level.getBlockState(targetPos), level, targetPos);
         level.setBlock(targetPos, updatedState, 3);
-        return true;
+        return createBetterRoller211$PaveResult.SUCCESS;
     }
+}
+
+enum createBetterRoller211$PaveResult {
+    FAIL, PASS, SUCCESS
 }
