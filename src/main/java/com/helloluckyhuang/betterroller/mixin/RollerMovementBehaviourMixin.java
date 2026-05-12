@@ -143,7 +143,7 @@ public abstract class RollerMovementBehaviourMixin {
                                                         SchematicTemplate structureTemplate, Level world) {
         final boolean[] placedAnyBlock = {false};
         createBetterRoller211$forEachSchematicTarget(pos, route, structureTemplate, world, (blockPos, blockState) -> {
-            if (createBetterRoller211$myTryFill(context, blockPos, blockState) == createBetterRoller211$PaveResult.SUCCESS)
+            if (createBetterRoller211$myTryFill(context, blockPos, blockState))
                 placedAnyBlock[0] = true;
         });
         return placedAnyBlock[0];
@@ -411,28 +411,24 @@ public abstract class RollerMovementBehaviourMixin {
     }
 
     @Unique
-    private createBetterRoller211$PaveResult createBetterRoller211$myTryFill(MovementContext context, BlockPos targetPos, BlockState toPlace) {
+    private boolean createBetterRoller211$myTryFill(MovementContext context, BlockPos targetPos, BlockState toPlace) {
         Level level = context.world;
         if (!level.isLoaded(targetPos))
-            return createBetterRoller211$PaveResult.FAIL;
+            return false;
         BlockState existing = level.getBlockState(targetPos);
         if (existing.is(toPlace.getBlock()))
-            return createBetterRoller211$PaveResult.PASS;
+            return false;
         if (!createBetterRoller211$canReplaceLikeRoller(level, targetPos, existing))
-            return createBetterRoller211$PaveResult.FAIL;
+            return false;
 
         IItemHandler storage = context.contraption.getStorage().getAllItems();
         boolean success = createBetterRoller211$extractItemForBlock(toPlace, storage);
         if (!success)
-            return createBetterRoller211$PaveResult.FAIL;
+            return false;
 
         level.setBlockAndUpdate(targetPos, toPlace);
         BlockState updatedState = Block.updateFromNeighbourShapes(level.getBlockState(targetPos), level, targetPos);
         level.setBlock(targetPos, updatedState, 3);
-        return createBetterRoller211$PaveResult.SUCCESS;
+        return true;
     }
-}
-
-enum createBetterRoller211$PaveResult {
-    FAIL, PASS, SUCCESS
 }
