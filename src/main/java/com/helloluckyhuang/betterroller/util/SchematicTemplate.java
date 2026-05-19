@@ -68,7 +68,7 @@ public class SchematicTemplate {
     public BlockState getBlockState(double x, double y, double z) {
         // 映射回原始体素坐标
         // 原始X坐标由曲线参数决定
-        int originalX = (int) Math.floor(x) % getWidth();
+        int originalX = Math.floorMod((int) Math.floor(x), getWidth());
 
         // 原始Y和Z坐标由局部坐标决定（考虑网格中心）
         int originalY = (int) Math.ceil(y + heightOffset);  // 从路面高度计y坐标

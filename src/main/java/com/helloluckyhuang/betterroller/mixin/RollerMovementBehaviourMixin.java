@@ -16,7 +16,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.NbtUtils;
 import net.minecraft.tags.BlockTags;
-import net.minecraft.util.Mth;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
@@ -78,7 +77,7 @@ public abstract class RollerMovementBehaviourMixin {
             return;
         }
 
-        createBetterRoller211$loadCurve(context);
+        createBetterRoller211$loadCurve(context, pos);
 
         List<BlockPos> positionsToBreak = createBetterRoller211$getSchematicPositionsToBreak(context, pos,
                 createBetterRoller211$curve, createBetterRoller211$template, world);
@@ -109,7 +108,7 @@ public abstract class RollerMovementBehaviourMixin {
 
         BlockPos referencePos = NBTHelper.readBlockPos(context.data, "ReferencePos");
         if (createBetterRoller211$loadSchematic(item)) {
-            createBetterRoller211$loadCurve(context);
+            createBetterRoller211$loadCurve(context, referencePos);
             for (BlockPos otherPos : createBetterRoller211$getSchematicPositionsToBreak(context, referencePos,
                     createBetterRoller211$curve, createBetterRoller211$template, context.world)) {
                 if (!otherPos.equals(pos))
@@ -170,30 +169,7 @@ public abstract class RollerMovementBehaviourMixin {
                 Vec3 normal0 = frame.normal0;
                 Vec3 binormal0 = frame.binormal0;
 
-                double localX = 0;
-                CurveRoute.CurveSegment seg = route.getSegment(frame.segmentIndex);
-                if (seg instanceof CurveRoute.BezierSegment curve) {
-                    double length = curve.getLength();
-                    localX = frame.localU * length;
-                    int n = (int) (length / structureTemplate.getWidth());
-                    int l = n * structureTemplate.getWidth();
-                    double s = (length - l) / 2;
-                    if (localX < s)
-                        localX = 0;
-                    else if (localX >= s && localX < l + s)
-                        localX = localX - s;
-                    else
-                        localX = structureTemplate.getWidth() - 1;
-                } else if (seg instanceof CurveRoute.LineSegment line) {
-                    Vec3 dir = line.end.subtract(line.start);
-                    int a = Mth.equal(dir.x, 0) ? 0 : dir.x > 0 ? 1 : -1;
-                    int b = Mth.equal(dir.z, 0) ? 0 : dir.z > 0 ? 1 : -1;
-                    localX = Math.abs(a * nearest0.x + b * nearest0.z) / Math.sqrt(a * a + b * b);
-                    if (frame.localU > 0.95)
-                        localX = structureTemplate.getWidth() - 1;
-                    else if (frame.localU < 0.05)
-                        localX = 0;
-                }
+                double localX = route.getPatternDistance(frame);
 
                 for (int oy = structureTemplate.getLowerBound(); oy <= structureTemplate.getUpperBound(); oy++) {
                     int y = oy + (int) nearest0.y;
@@ -294,21 +270,57 @@ public abstract class RollerMovementBehaviourMixin {
     }
 
     @Unique
-    private void createBetterRoller211$loadCurve(MovementContext context) {
+    private void createBetterRoller211$loadCurve(MovementContext context, BlockPos referencePos) {
         RollerTrainTracker tracker = new RollerTrainTracker(context);
         RollerTrainTracker.TrainRouteInfo routeInfo = tracker.getTrainRouteInfo();
 
-        if (routeInfo != null) {
-            List<RollerTrainTracker.TrackSegment> forwardSegments = tracker.getForwardSegments(200.0);
+        if (routeInfo == null) {
+            this.createBetterRoller211$curveInfo = 0;
+            this.createBetterRoller211$curve = new CurveRoute();
+            return;
+        }
 
-            long curveInfo = 0;
-            for (RollerTrainTracker.TrackSegment segment : forwardSegments) {
+        List<RollerTrainTracker.TrackSegment> forwardSegments = tracker.getForwardSegments(200.0);
+
+        long curveInfo = 1;
+        for (RollerTrainTracker.TrackSegment segment : forwardSegments) {
+            if (!segment.isCurve) {
+                Vec3 p0 = segment.getEndPoints().getFirst();
+                Vec3 p1 = segment.getEndPoints().getSecond();
+                curveInfo = createBetterRoller211$mixCurveInfo(curveInfo, 1, p0, p1);
+            } else {
+                BezierConnection bc = segment.getOrientedBezierConnection();
+                Vec3 p0 = bc.starts.getFirst();
+                Vec3 p3 = bc.starts.getSecond();
+                Vec3 axis1 = bc.axes.getFirst().normalize();
+                Vec3 axis2 = bc.axes.getSecond().normalize();
+                double handleLength = bc.getHandleLength();
+                Vec3 p1 = axis1.scale(handleLength).add(p0);
+                Vec3 p2 = axis2.scale(handleLength).add(p3);
+
+                curveInfo = createBetterRoller211$mixCurveInfo(curveInfo, 2, p0, p1, p2, p3);
+            }
+        }
+
+        if (curveInfo != this.createBetterRoller211$curveInfo) {
+            CurveRoute previousCurve = this.createBetterRoller211$curve;
+            CurveRoute newCurve = new CurveRoute();
+            this.createBetterRoller211$curveInfo = curveInfo;
+            for (int i = 0; i < forwardSegments.size(); i++) {
+                RollerTrainTracker.TrackSegment segment = forwardSegments.get(i);
                 if (!segment.isCurve) {
                     Vec3 p0 = segment.getEndPoints().getFirst();
                     Vec3 p1 = segment.getEndPoints().getSecond();
-                    curveInfo += p0.hashCode() + p1.hashCode();
+                    for (int j = i; j < forwardSegments.size(); j++) {
+                        if (j == forwardSegments.size() - 1 || forwardSegments.get(j + 1).isCurve) {
+                            p1 = forwardSegments.get(j).getEndPoints().getSecond();
+                            i = j;
+                            break;
+                        }
+                    }
+                    newCurve.addSegment(new CurveRoute.LineSegment(p0, p1));
                 } else {
-                    BezierConnection bc = segment.bezierConnection;
+                    BezierConnection bc = segment.getOrientedBezierConnection();
                     Vec3 p0 = bc.starts.getFirst();
                     Vec3 p3 = bc.starts.getSecond();
                     Vec3 axis1 = bc.axes.getFirst().normalize();
@@ -317,41 +329,20 @@ public abstract class RollerMovementBehaviourMixin {
                     Vec3 p1 = axis1.scale(handleLength).add(p0);
                     Vec3 p2 = axis2.scale(handleLength).add(p3);
 
-                    curveInfo += p0.hashCode() + p1.hashCode() + p2.hashCode() + p3.hashCode();
+                    newCurve.addSegment(new CurveRoute.BezierSegment(p0, p1, p2, p3));
                 }
             }
-
-            if (curveInfo != this.createBetterRoller211$curveInfo) {
-                this.createBetterRoller211$curveInfo = curveInfo;
-                this.createBetterRoller211$curve = new CurveRoute();
-                for (int i = 0; i < forwardSegments.size(); i++) {
-                    RollerTrainTracker.TrackSegment segment = forwardSegments.get(i);
-                    if (!segment.isCurve) {
-                        Vec3 p0 = segment.getEndPoints().getFirst();
-                        Vec3 p1 = segment.getEndPoints().getSecond();
-                        for (int j = i; j < forwardSegments.size(); j++) {
-                            if (j == forwardSegments.size() - 1 || forwardSegments.get(j + 1).isCurve) {
-                                p1 = forwardSegments.get(j).getEndPoints().getSecond();
-                                i = j;
-                                break;
-                            }
-                        }
-                        createBetterRoller211$curve.addSegment(new CurveRoute.LineSegment(p0, p1));
-                    } else {
-                        BezierConnection bc = segment.bezierConnection;
-                        Vec3 p0 = bc.starts.getFirst();
-                        Vec3 p3 = bc.starts.getSecond();
-                        Vec3 axis1 = bc.axes.getFirst().normalize();
-                        Vec3 axis2 = bc.axes.getSecond().normalize();
-                        double handleLength = bc.getHandleLength();
-                        Vec3 p1 = axis1.scale(handleLength).add(p0);
-                        Vec3 p2 = axis2.scale(handleLength).add(p3);
-
-                        createBetterRoller211$curve.addSegment(new CurveRoute.BezierSegment(p0, p1, p2, p3));
-                    }
-                }
-            }
+            newCurve.alignPatternOffset(previousCurve, Vec3.atCenterOf(referencePos));
+            this.createBetterRoller211$curve = newCurve;
         }
+    }
+
+    @Unique
+    private long createBetterRoller211$mixCurveInfo(long current, int segmentType, Vec3... points) {
+        long mixed = current * 31 + segmentType;
+        for (Vec3 point : points)
+            mixed = mixed * 31 + point.hashCode();
+        return mixed;
     }
 
     @Unique

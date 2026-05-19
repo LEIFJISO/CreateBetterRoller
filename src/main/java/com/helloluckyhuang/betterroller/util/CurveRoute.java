@@ -9,6 +9,9 @@ public class CurveRoute {
     // 内部接口：曲线片段
     public interface CurveSegment {
         double getLength();
+        default double getDistanceAt(double u) {
+            return Math.max(0, Math.min(1, u)) * getLength();
+        }
         Vec3 getPointAt(double u); // u 范围 [0, 1]
         Vec3 getTangentAt(double u);
     }
@@ -20,13 +23,15 @@ public class CurveRoute {
         double u;          // 在当前片段内的参数
         int segmentIndex;  // 片段索引
         double globalT;    // 在整条曲线上的参数 [0, 1]
+        double routeDistance;
 
-        public SamplePoint(Vec3 pos, Vec3 tan, double u, int segmentIndex, double globalT) {
+        public SamplePoint(Vec3 pos, Vec3 tan, double u, int segmentIndex, double globalT, double routeDistance) {
             this.position = new Vec3(pos.x, 0, pos.z); // 强制 y 为 0
             this.tangent = tan;
             this.u = u;
             this.segmentIndex = segmentIndex;
             this.globalT = globalT;
+            this.routeDistance = routeDistance;
         }
     }
 
@@ -34,6 +39,7 @@ public class CurveRoute {
     private final List<CurveSegment> segments = new ArrayList<>();
     private final List<SamplePoint> samplePoints = new ArrayList<>();
     private double totalLength = 0;
+    private double patternOffset = 0;
     private final int SAMPLES_PER_SEGMENT = 20;
     private KDNode kdTreeRoot;
 
@@ -71,10 +77,10 @@ public class CurveRoute {
                 Vec3 pos = seg.getPointAt(u);
                 Vec3 tan = seg.getTangentAt(u);
 
-                double currentGlobalDist = accumulatedLength + (u * segLen);
+                double currentGlobalDist = accumulatedLength + seg.getDistanceAt(u);
                 double globalT = totalLength > 0 ? currentGlobalDist / totalLength : 0;
 
-                samplePoints.add(new SamplePoint(pos, tan, u, i, globalT));
+                samplePoints.add(new SamplePoint(pos, tan, u, i, globalT, currentGlobalDist));
             }
             accumulatedLength += segLen;
         }
@@ -108,6 +114,7 @@ public class CurveRoute {
                 Vec3 nearestTan = best.tangent.add(secondBest.tangent.subtract(best.tangent).scale(factor)).normalize();
                 double finalU = best.u + (secondBest.u - best.u) * factor;
                 double finalT = best.globalT + (secondBest.globalT - best.globalT) * factor;
+                double routeDistance = best.routeDistance + (secondBest.routeDistance - best.routeDistance) * factor;
 
 //            System.out.println("--- Nearest Point Found ---");
 //            System.out.println("Segment Index: " + best.segmentIndex);
@@ -123,13 +130,29 @@ public class CurveRoute {
                 // 这样得到的结果更加合理
                 Vec3 resultPos = segments.get(best.segmentIndex).getPointAt(finalU);
 
-                return new Frame(resultPos, nearestTan, finalT, finalU, best.segmentIndex);
+                return new Frame(resultPos, nearestTan, finalT, finalU, best.segmentIndex, routeDistance);
             }
         } catch (Exception e) {
             return null;
         }
 
         return null;
+    }
+
+    public void alignPatternOffset(CurveRoute previous, Vec3 referencePoint) {
+        if (previous == null || previous.segments.isEmpty() || segments.isEmpty())
+            return;
+
+        Frame previousFrame = previous.getFrame(referencePoint);
+        Frame currentFrame = getFrame(referencePoint);
+        if (previousFrame == null || currentFrame == null)
+            return;
+
+        patternOffset = previous.getPatternDistance(previousFrame) - currentFrame.routeDistance;
+    }
+
+    public double getPatternDistance(Frame frame) {
+        return frame.routeDistance + patternOffset;
     }
 
     public Vec3 getPointAt(double t) {
@@ -154,18 +177,32 @@ public class CurveRoute {
         public final Vec3 start, end;
         public LineSegment(Vec3 start, Vec3 end) { this.start = start; this.end = end; }
         public double getLength() { return start.distanceTo(end); }
+        public double getDistanceAt(double u) { return Math.max(0, Math.min(1, u)) * getLength(); }
         public Vec3 getPointAt(double u) { return start.add(end.subtract(start).scale(u)); }
         public Vec3 getTangentAt(double u) { return end.subtract(start).normalize(); }
     }
 
     public static class BezierSegment implements CurveSegment {
         public final Vec3 p0, p1, p2, p3;
+        private static final int LENGTH_SAMPLES = 32;
+        private final double[] lengthLut = new double[LENGTH_SAMPLES + 1];
+        private final double length;
+
         public BezierSegment(Vec3 p0, Vec3 p1, Vec3 p2, Vec3 p3) {
             this.p0 = p0; this.p1 = p1; this.p2 = p2; this.p3 = p3;
+            this.length = buildLengthLut();
         }
         public double getLength() {
-            // 简化处理：取弦长与折线长的平均值，实际应用中通常使用积分或细分
-            return p0.distanceTo(p3);
+            return length;
+        }
+        public double getDistanceAt(double u) {
+            double clamped = Math.max(0, Math.min(1, u));
+            double scaled = clamped * LENGTH_SAMPLES;
+            int index = (int) Math.floor(scaled);
+            if (index >= LENGTH_SAMPLES)
+                return length;
+            double partial = scaled - index;
+            return lengthLut[index] + (lengthLut[index + 1] - lengthLut[index]) * partial;
         }
         public Vec3 getPointAt(double u) {
             double invU = 1 - u;
@@ -179,6 +216,20 @@ public class CurveRoute {
             return p1.subtract(p0).scale(3 * invU * invU)
                     .add(p2.subtract(p1).scale(6 * invU * u))
                     .add(p3.subtract(p2).scale(3 * u * u)).normalize();
+        }
+
+        private double buildLengthLut() {
+            double accumulated = 0;
+            Vec3 previous = getPointAt(0);
+            lengthLut[0] = 0;
+            for (int i = 1; i <= LENGTH_SAMPLES; i++) {
+                double u = (double) i / LENGTH_SAMPLES;
+                Vec3 current = getPointAt(u);
+                accumulated += current.distanceTo(previous);
+                lengthLut[i] = accumulated;
+                previous = current;
+            }
+            return accumulated;
         }
     }
 
@@ -244,10 +295,11 @@ public class CurveRoute {
 
         public final double globalT;
         public final double localU;
+        public final double routeDistance;
 
         public final int segmentIndex;
 
-        public Frame(Vec3 pos, Vec3 tangent, double globalT, double localU, int segmentIndex) {
+        public Frame(Vec3 pos, Vec3 tangent, double globalT, double localU, int segmentIndex, double routeDistance) {
             this.nearestPoint = pos;
             this.tangent = tangent;
             // 在铺路任务中，许多地方都要对y进行忽略处理。
@@ -258,6 +310,7 @@ public class CurveRoute {
             this.globalT = globalT;
             this.localU = localU;
             this.segmentIndex = segmentIndex;
+            this.routeDistance = routeDistance;
         }
 
         @Override
@@ -270,6 +323,7 @@ public class CurveRoute {
                     ", binormal0=" + binormal0 +
                     ", globalT=" + globalT +
                     ", localU=" + localU +
+                    ", routeDistance=" + routeDistance +
                     ", segmentIndex=" + segmentIndex +
                     '}';
         }

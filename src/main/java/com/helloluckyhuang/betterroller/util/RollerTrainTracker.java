@@ -13,7 +13,6 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 
 public class RollerTrainTracker {
@@ -104,7 +103,7 @@ public class RollerTrainTracker {
         for (Couple<TrackNode> nodePair : path.path) {
             TrackEdge edge = train.graph.getConnection(nodePair);
             if (edge != null) {
-                TrackSegment segment = createTrackSegment(edge, train.graph);
+                TrackSegment segment = createTrackSegment(edge, train.graph, true);
                 if (segment != null) {
                     segments.add(segment);
                 }
@@ -123,23 +122,23 @@ public class RollerTrainTracker {
             return null;
         }
 
-        return createTrackSegment(point.edge, train.graph);
+        return createTrackSegment(point.edge, train.graph, true);
     }
 
     /**
      * 从TrackEdge创建TrackSegment
      */
     @Nullable
-    private TrackSegment createTrackSegment(TrackEdge edge, TrackGraph graph) {
+    private TrackSegment createTrackSegment(TrackEdge edge, TrackGraph graph, boolean forward) {
         if (edge.isTurn()) {
             // 曲线轨道
             BezierConnection bezier = edge.getTurn();
             if (bezier != null) {
-                return new TrackSegment(edge, bezier, true);
+                return new TrackSegment(edge, bezier, true, forward);
             }
         } else {
             // 直线轨道
-            return new TrackSegment(edge, null, false);
+            return new TrackSegment(edge, null, false, forward);
         }
         return null;
     }
@@ -169,9 +168,9 @@ public class RollerTrainTracker {
         scout.position = point.position;
 
         // 设置回调收集轨道段
-        scout.traversalCallback = (edge, coords) -> {
+        scout.traversalCallback = (edge, coords, forward) -> {
             if (edge != null) {
-                TrackSegment segment = createTrackSegment(edge, train.graph);
+                TrackSegment segment = createTrackSegment(edge, train.graph, forward);
                 if (segment != null) {
                     segments.add(segment);
                 }
@@ -234,11 +233,13 @@ public class RollerTrainTracker {
         public final TrackEdge edge;
         public final BezierConnection bezierConnection;
         public final boolean isCurve;
+        public final boolean forward;
 
-        public TrackSegment(TrackEdge edge, @Nullable BezierConnection bezierConnection, boolean isCurve) {
+        public TrackSegment(TrackEdge edge, @Nullable BezierConnection bezierConnection, boolean isCurve, boolean forward) {
             this.edge = edge;
             this.bezierConnection = bezierConnection;
             this.isCurve = isCurve;
+            this.forward = forward;
         }
 
         /**
@@ -256,12 +257,18 @@ public class RollerTrainTracker {
          */
         public Couple<Vec3> getEndPoints() {
             if (isCurve && bezierConnection != null) {
-                return bezierConnection.starts;
+                return forward ? bezierConnection.starts : bezierConnection.starts.swap();
             }
             // 直线轨道的端点
             Vec3 start = edge.node1.getLocation().getLocation();
             Vec3 end = edge.node2.getLocation().getLocation();
-            return Couple.create(start, end);
+            return forward ? Couple.create(start, end) : Couple.create(end, start);
+        }
+
+        public BezierConnection getOrientedBezierConnection() {
+            if (bezierConnection == null)
+                return null;
+            return forward ? bezierConnection : bezierConnection.secondary();
         }
     }
 
@@ -269,7 +276,7 @@ public class RollerTrainTracker {
      * 压路机专用的TravellingPoint，继承自TravellingPoint
      */
     private static class RollerTravellingPoint extends TravellingPoint {
-        public BiConsumer<TrackEdge, Couple<Double>> traversalCallback;
+        public TraversalCallback traversalCallback;
 
         @Override
         protected Double edgeTraversedFrom(TrackGraph graph, boolean forward,
@@ -279,10 +286,15 @@ public class RollerTrainTracker {
             double from = forward ? prevPos : position;
             double to = forward ? position : prevPos;
             if (traversalCallback != null) {
-                traversalCallback.accept(edge, Couple.create(from, to));
+                traversalCallback.accept(edge, Couple.create(from, to), forward);
             }
             return super.edgeTraversedFrom(graph, forward, edgePointListener,
                     turnListener, prevPos, totalDistance);
         }
+    }
+
+    @FunctionalInterface
+    private interface TraversalCallback {
+        void accept(TrackEdge edge, Couple<Double> coords, boolean forward);
     }
 }
