@@ -1,10 +1,11 @@
 package com.helloluckyhuang.betterroller.mixin;
 
+import com.helloluckyhuang.betterroller.registry.ModDataComponents;
+import com.helloluckyhuang.betterroller.registry.ModItems;
 import com.helloluckyhuang.betterroller.util.CurveRoute;
+import com.helloluckyhuang.betterroller.util.RollerBlueprintNbt;
 import com.helloluckyhuang.betterroller.util.RollerTrainTracker;
 import com.helloluckyhuang.betterroller.util.SchematicTemplate;
-import com.simibubi.create.AllDataComponents;
-import com.simibubi.create.AllItems;
 import com.simibubi.create.content.contraptions.actors.roller.RollerMovementBehaviour;
 import com.simibubi.create.content.contraptions.behaviour.MovementContext;
 import com.simibubi.create.content.kinetics.base.BlockBreakingMovementBehaviour;
@@ -37,6 +38,7 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.function.BiConsumer;
 
@@ -60,7 +62,7 @@ public abstract class RollerMovementBehaviourMixin {
     @Inject(method = "visitNewPosition", at = @At("HEAD"), cancellable = true)
     public void visitNewPosition(MovementContext context, BlockPos pos, CallbackInfo ci) {
         ItemStack item = createBetterRoller211$getFilterItem(context);
-        if (!item.is(AllItems.SCHEMATIC))
+        if (!item.is(ModItems.ROLLER_BLUEPRINT.get()))
             return;
 
         Level world = context.world;
@@ -72,7 +74,7 @@ public abstract class RollerMovementBehaviourMixin {
             return;
         }
 
-        if (!createBetterRoller211$loadSchematic(item)) {
+        if (!createBetterRoller211$loadSchematic(world, item)) {
             ci.cancel();
             return;
         }
@@ -95,7 +97,7 @@ public abstract class RollerMovementBehaviourMixin {
     @Inject(method = "onBlockBroken", at = @At("HEAD"), cancellable = true)
     protected void onBlockBroken(MovementContext context, BlockPos pos, BlockState brokenState, CallbackInfo ci) {
         ItemStack item = createBetterRoller211$getFilterItem(context);
-        if (!item.is(AllItems.SCHEMATIC))
+        if (!item.is(ModItems.ROLLER_BLUEPRINT.get()))
             return;
         if (!context.data.contains("ReferencePos"))
             return;
@@ -107,7 +109,7 @@ public abstract class RollerMovementBehaviourMixin {
         }
 
         BlockPos referencePos = NBTHelper.readBlockPos(context.data, "ReferencePos");
-        if (createBetterRoller211$loadSchematic(item)) {
+        if (createBetterRoller211$loadSchematic(context.world, item)) {
             createBetterRoller211$loadCurve(context, referencePos);
             for (BlockPos otherPos : createBetterRoller211$getSchematicPositionsToBreak(context, referencePos,
                     createBetterRoller211$curve, createBetterRoller211$template, context.world)) {
@@ -346,38 +348,76 @@ public abstract class RollerMovementBehaviourMixin {
     }
 
     @Unique
-    private boolean createBetterRoller211$loadSchematic(ItemStack item) {
-        if (!item.has(AllDataComponents.SCHEMATIC_ANCHOR) || !item.has(AllDataComponents.SCHEMATIC_DEPLOYED))
+    private boolean createBetterRoller211$loadSchematic(Level level, ItemStack item) {
+        if (!item.has(ModDataComponents.ROLLER_BLUEPRINT_OWNER.get())
+                || !item.has(ModDataComponents.ROLLER_BLUEPRINT_FILE.get()))
             return false;
 
-        String schematic = item.get(AllDataComponents.SCHEMATIC_FILE);
-        String owner = item.get(AllDataComponents.SCHEMATIC_OWNER);
+        String schematic = item.get(ModDataComponents.ROLLER_BLUEPRINT_FILE.get());
+        String owner = item.get(ModDataComponents.ROLLER_BLUEPRINT_OWNER.get());
 
-        if (schematic == null || owner == null)
+        if (schematic == null || owner == null || !schematic.endsWith(".nbt"))
             return false;
 
-        String schematicName = owner + ":" + schematic;
+        Path path = createBetterRoller211$resolveSchematicPath(level, owner, schematic);
+        if (path == null) {
+            this.createBetterRoller211$template = null;
+            this.createBetterRoller211$schematicName = "";
+            return false;
+        }
+
+        OptionalInt heightOffset = createBetterRoller211$readRoadSurfacePosition(path);
+        if (heightOffset.isEmpty()) {
+            this.createBetterRoller211$template = null;
+            this.createBetterRoller211$schematicName = "";
+            return false;
+        }
+
+        long modifiedTime = createBetterRoller211$getLastModifiedTime(path);
+        String schematicName = path + ":" + owner + ":" + schematic + ":" + heightOffset.getAsInt() + ":" + modifiedTime;
         if (!schematicName.equals(this.createBetterRoller211$schematicName)) {
-            Path dir = Paths.get("schematics", "uploaded").toAbsolutePath();
-            Path file = Paths.get(owner, schematic);
-            Path path = dir.resolve(file).normalize();
-
-            if (!Files.exists(path)) {
-                dir = Paths.get("schematics").toAbsolutePath();
-                file = Paths.get(schematic);
-                path = dir.resolve(file).normalize();
-            }
-
-            if (!Files.exists(path)) {
-                this.createBetterRoller211$template = null;
-                this.createBetterRoller211$schematicName = "";
-                return false;
-            }
-
-            this.createBetterRoller211$template = new SchematicTemplate(path, 0);
+            this.createBetterRoller211$template = new SchematicTemplate(path, heightOffset.getAsInt(), false);
             this.createBetterRoller211$schematicName = schematicName;
         }
         return true;
+    }
+
+    @Unique
+    private Path createBetterRoller211$resolveSchematicPath(Level level, String owner, String schematic) {
+        Path dir;
+        Path file;
+
+        if (!level.isClientSide()) {
+            dir = Paths.get("schematics", "uploaded").toAbsolutePath();
+            file = Paths.get(owner, schematic);
+        } else {
+            dir = Paths.get("schematics").toAbsolutePath();
+            file = Paths.get(schematic);
+        }
+
+        Path path = dir.resolve(file).normalize();
+        if (!path.startsWith(dir) || !Files.exists(path))
+            return null;
+
+        return path;
+    }
+
+    @Unique
+    private OptionalInt createBetterRoller211$readRoadSurfacePosition(Path path) {
+        try {
+            return RollerBlueprintNbt.readRoadSurfacePosition(path);
+        } catch (Exception e) {
+            return OptionalInt.empty();
+        }
+    }
+
+    @Unique
+    private long createBetterRoller211$getLastModifiedTime(Path path) {
+        try {
+            return Files.getLastModifiedTime(path).toMillis();
+        } catch (Exception e) {
+            return 0;
+        }
     }
 
     @Unique

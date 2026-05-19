@@ -4,7 +4,9 @@
   "compatibilityLevel": "JAVA_21",
   "mixins": [
     "RollerBlockEntityMixin",
-    "RollerMovementBehaviourMixin"
+    "RollerMovementBehaviourMixin",
+    "SchematicTableInputSlotMixin",
+    "ServerSchematicLoaderMixin"
   ],
   "injectors": {
     "defaultRequire": 1

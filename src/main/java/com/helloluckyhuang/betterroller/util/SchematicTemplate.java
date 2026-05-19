@@ -31,6 +31,10 @@ public class SchematicTemplate {
     protected int heightOffset = -1;
 
     public SchematicTemplate(Path path, int heightOffset) {
+        this(path, heightOffset, true);
+    }
+
+    public SchematicTemplate(Path path, int heightOffset, boolean searchDeck) {
         try (DataInputStream stream = new DataInputStream(new BufferedInputStream(
                 new GZIPInputStream(Files.newInputStream(path, StandardOpenOption.READ))))) {
             CompoundTag rootTag = NbtIo.read(stream, NbtAccounter.create(0x20000000L));
@@ -41,15 +45,21 @@ public class SchematicTemplate {
 
         this.heightOffset = heightOffset;
 
-        searchDeck();
+        if (searchDeck)
+            searchDeck();
     }
 
     public SchematicTemplate(CompoundTag nbt, int heightOffset) {
+        this(nbt, heightOffset, true);
+    }
+
+    public SchematicTemplate(CompoundTag nbt, int heightOffset, boolean searchDeck) {
         voxelGrid = parseStructureNBT(nbt);
 
         this.heightOffset = heightOffset;
 
-        searchDeck();
+        if (searchDeck)
+            searchDeck();
     }
 
     public int getWidth() {return voxelGrid.getWidth();}

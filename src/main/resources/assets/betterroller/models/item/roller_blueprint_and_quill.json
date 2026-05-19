@@ -1,0 +1,6 @@
+{
+  "parent": "minecraft:item/generated",
+  "textures": {
+    "layer0": "betterroller:item/roller_blueprint_and_quill"
+  }
+}
