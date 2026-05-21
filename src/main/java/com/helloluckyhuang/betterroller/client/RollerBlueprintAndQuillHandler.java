@@ -6,6 +6,7 @@ import com.helloluckyhuang.betterroller.util.RollerBlueprintNbt;
 import com.simibubi.create.AllKeys;
 import com.simibubi.create.AllSpecialTextures;
 import com.simibubi.create.content.schematics.SchematicExport;
+import com.simibubi.create.foundation.utility.CreatePaths;
 import com.simibubi.create.foundation.utility.RaycastHelper;
 import com.simibubi.create.foundation.utility.RaycastHelper.PredicateTraceResult;
 import net.createmod.catnip.animation.AnimationTickHolder;
@@ -186,7 +187,7 @@ public class RollerBlueprintAndQuillHandler {
             return;
 
         SchematicExport.SchematicExportResult result = RollerBlueprintNbt.saveSchematic(
-                SchematicExport.SCHEMATICS, name, false, minecraft.level, firstPos, secondPos, heightOffset);
+                CreatePaths.SCHEMATICS_DIR, name, false, minecraft.level, firstPos, secondPos, heightOffset);
         if (result == null) {
             player.displayClientMessage(Component.translatable("item.betterroller.roller_blueprint_and_quill.failed")
                     .withStyle(ChatFormatting.RED), true);
