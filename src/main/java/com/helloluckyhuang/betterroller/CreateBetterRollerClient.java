@@ -35,6 +35,7 @@ public class CreateBetterRollerClient {
         event.enqueueWork(() -> {
             registerCreateTooltip(ModItems.EMPTY_ROLLER_BLUEPRINT.get());
             registerCreateTooltip(ModItems.ROLLER_BLUEPRINT_AND_QUILL.get());
+            registerCreateTooltip(ModItems.ROLLER_BLUEPRINT.get());
         });
     }
 
