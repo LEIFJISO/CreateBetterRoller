@@ -2,12 +2,16 @@ package com.helloluckyhuang.betterroller.util;
 
 import com.helloluckyhuang.betterroller.CreateBetterRoller;
 import com.simibubi.create.AllBlocks;
+import com.simibubi.create.content.contraptions.StructureTransform;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.*;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.Mirror;
+import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
 
@@ -117,14 +121,17 @@ public class SchematicTemplate {
         ListTag sizeTag = rootTag.getList("size", Tag.TAG_INT);
         int x = sizeTag.getInt(0), y = sizeTag.getInt(1), z = sizeTag.getInt(2);
         BlockPos size = new BlockPos(x, y, z);
+        boolean rotateZToX = z > x;
 
         // 解析调色板
         List<BlockState> palette = parsePalette(rootTag.getList("palette", Tag.TAG_COMPOUND));
+        if (rotateZToX)
+            palette = rotatePalette(palette, Rotation.COUNTERCLOCKWISE_90);
 
         // 解析方块数据并构建体素网格
         int[][][] voxelGrid = parseBlocks(rootTag.getList("blocks", Tag.TAG_COMPOUND), size);
 
-        if (size.getZ() > size.getX())
+        if (rotateZToX)
             size = new BlockPos(size.getZ(), size.getY(), size.getX());
 
         return new VoxelGrid(palette, voxelGrid, size);
@@ -146,6 +153,13 @@ public class SchematicTemplate {
         }
 
         return palette;
+    }
+
+    private List<BlockState> rotatePalette(List<BlockState> palette, Rotation rotation) {
+        List<BlockState> rotated = new ArrayList<>(palette.size());
+        for (BlockState state : palette)
+            rotated.add(new StructureTransform(BlockPos.ZERO, Direction.Axis.Y, rotation, Mirror.NONE).apply(state));
+        return rotated;
     }
 
     /**
@@ -251,35 +265,33 @@ public class SchematicTemplate {
         }
 
         if (size.getZ() > size.getX()) {
-            voxelGrid = transposeXZ(voxelGrid);
+            voxelGrid = rotateZToPositiveX(voxelGrid);
         }
 
         return voxelGrid;
     }
 
-    private static int[][][] transposeXZ(int[][][] original) {
-        if (original == null || original.length == 0) {
+    private static int[][][] rotateZToPositiveX(int[][][] original) {
+        if (original == null || original.length == 0 || original[0].length == 0 || original[0][0].length == 0) {
             return new int[0][0][0];
         }
 
         // 获取原始数组的维度大小
-        int depth = original.length;          // 第0维度大小（i）
-        int rows = original[0].length;        // 第1维度大小（j）
-        int cols = original[0][0].length;     // 第2维度大小（k）
+        int xSize = original.length;
+        int ySize = original[0].length;
+        int zSize = original[0][0].length;
 
-        // 创建转置后的数组，维度为 [cols][rows][depth]
-        int[][][] transposed = new int[cols][rows][depth];
+        // Rotate original +Z onto internal +X.
+        int[][][] rotated = new int[zSize][ySize][xSize];
 
-        // 执行转置操作
-        for (int i = 0; i < depth; i++) {
-            for (int j = 0; j < rows; j++) {
-                for (int k = 0; k < cols; k++) {
-                    // 将 original[i][j][k] 赋值给 transposed[k][j][i]
-                    transposed[k][j][i] = original[i][j][k];
+        for (int x = 0; x < xSize; x++) {
+            for (int y = 0; y < ySize; y++) {
+                for (int z = 0; z < zSize; z++) {
+                    rotated[z][y][xSize - 1 - x] = original[x][y][z];
                 }
             }
         }
 
-        return transposed;
+        return rotated;
     }
 }

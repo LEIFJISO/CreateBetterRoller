@@ -7,6 +7,7 @@ import com.helloluckyhuang.betterroller.util.RollerBlueprintNbt;
 import com.helloluckyhuang.betterroller.util.RollerTrainTracker;
 import com.helloluckyhuang.betterroller.util.SchematicTemplate;
 import com.simibubi.create.content.contraptions.actors.roller.RollerMovementBehaviour;
+import com.simibubi.create.content.contraptions.StructureTransform;
 import com.simibubi.create.content.contraptions.behaviour.MovementContext;
 import com.simibubi.create.content.kinetics.base.BlockBreakingMovementBehaviour;
 import com.simibubi.create.content.schematics.requirement.ItemRequirement;
@@ -22,6 +23,8 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.FallingBlock;
+import net.minecraft.world.level.block.Mirror;
+import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.items.IItemHandler;
@@ -182,7 +185,9 @@ public abstract class RollerMovementBehaviourMixin {
                     double localY = vec.dot(normal0) - 0.15;
                     double localZ = vec.dot(binormal0);
 
-                    BlockState blockState = structureTemplate.getBlockState(localX, localY, localZ);
+                    BlockState blockState = createBetterRoller211$rotateBlockState(
+                            structureTemplate.getBlockState(localX, localY, localZ),
+                            frame.tangent0);
                     if (createBetterRoller211$shouldTryPlace(blockState, world, blockPos))
                         consumer.accept(blockPos, blockState);
                 }
@@ -199,7 +204,9 @@ public abstract class RollerMovementBehaviourMixin {
                     double localY = vec.dot(normal0) - 0.15;
                     double localZ = vec.dot(binormal0);
 
-                    BlockState blockState = structureTemplate.getBlockState(localX, localY, localZ);
+                    BlockState blockState = createBetterRoller211$rotateBlockState(
+                            structureTemplate.getBlockState(localX, localY, localZ),
+                            frame.tangent0);
                     if (createBetterRoller211$shouldTryPlace(blockState, world, blockPos))
                         consumer.accept(blockPos, blockState);
                 }
@@ -211,7 +218,45 @@ public abstract class RollerMovementBehaviourMixin {
     private boolean createBetterRoller211$shouldTryPlace(BlockState blockState, Level world, BlockPos blockPos) {
         if (blockState == null || blockState.isAir() || blockState.is(Blocks.STRUCTURE_VOID))
             return false;
-        return !blockState.is(world.getBlockState(blockPos).getBlock());
+        return !blockState.is(world.getBlockState(blockPos).getBlock()); // GPT你不要改这个，就这么办就行了
+    }
+
+    @Unique
+    private static BlockState createBetterRoller211$rotateBlockState(BlockState blockState, Vec3 tangent) {
+        if (blockState == null || tangent == null || tangent.lengthSqr() < 1.0E-6)
+            return blockState;
+
+        Rotation rotation = createBetterRoller211$rotationFromPositiveX(tangent);
+        if (rotation == Rotation.NONE)
+            return blockState;
+
+        return new StructureTransform(BlockPos.ZERO, Direction.Axis.Y, rotation, Mirror.NONE).apply(blockState);
+    }
+
+    @Unique
+    private static Rotation createBetterRoller211$rotationFromPositiveX(Vec3 targetDirection) {
+        Vec3 target = createBetterRoller211$horizontalUnit(targetDirection);
+        if (target == null)
+            return Rotation.NONE;
+
+        double crossY = target.z;
+        double dot = target.x;
+        int quarterTurns = Math.floorMod((int) Math.round(Math.atan2(crossY, dot) / (Math.PI / 2.0)), 4);
+
+        return switch (quarterTurns) {
+            case 1 -> Rotation.CLOCKWISE_90;
+            case 2 -> Rotation.CLOCKWISE_180;
+            case 3 -> Rotation.COUNTERCLOCKWISE_90;
+            default -> Rotation.NONE;
+        };
+    }
+
+    @Unique
+    private static Vec3 createBetterRoller211$horizontalUnit(Vec3 vec) {
+        Vec3 horizontal = new Vec3(vec.x, 0, vec.z);
+        if (horizontal.lengthSqr() < 1.0E-6)
+            return null;
+        return horizontal.normalize();
     }
 
     @Unique
@@ -236,7 +281,9 @@ public abstract class RollerMovementBehaviourMixin {
         if (!level.isLoaded(targetPos))
             return false;
         BlockState existing = level.getBlockState(targetPos);
-        if (existing.is(toPlace.getBlock()))
+        if (existing.equals(toPlace))
+            return false;
+        if (createBetterRoller211$isSameBlockStateUpdate(existing, toPlace))
             return false;
         if (createBetterRoller211$canReplaceLikeRoller(level, targetPos, existing))
             return false;
@@ -447,13 +494,14 @@ public abstract class RollerMovementBehaviourMixin {
         if (!level.isLoaded(targetPos))
             return false;
         BlockState existing = level.getBlockState(targetPos);
-        if (existing.is(toPlace.getBlock()))
+        if (existing.equals(toPlace))
             return false;
-        if (!createBetterRoller211$canReplaceLikeRoller(level, targetPos, existing))
+        boolean sameBlockStateUpdate = createBetterRoller211$isSameBlockStateUpdate(existing, toPlace);
+        if (!sameBlockStateUpdate && !createBetterRoller211$canReplaceLikeRoller(level, targetPos, existing))
             return false;
 
         IItemHandler storage = context.contraption.getStorage().getAllItems();
-        boolean success = createBetterRoller211$extractItemForBlock(toPlace, storage);
+        boolean success = sameBlockStateUpdate || createBetterRoller211$extractItemForBlock(toPlace, storage);
         if (!success)
             return false;
 
@@ -461,5 +509,10 @@ public abstract class RollerMovementBehaviourMixin {
         BlockState updatedState = Block.updateFromNeighbourShapes(level.getBlockState(targetPos), level, targetPos);
         level.setBlock(targetPos, updatedState, 3);
         return true;
+    }
+
+    @Unique
+    private boolean createBetterRoller211$isSameBlockStateUpdate(BlockState existing, BlockState toPlace) {
+        return existing.is(toPlace.getBlock()) && !existing.equals(toPlace);
     }
 }
