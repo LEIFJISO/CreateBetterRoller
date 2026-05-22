@@ -25,9 +25,8 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.Map;
-import java.util.Set;
 
 @Mixin(ServerSchematicLoader.class)
 public abstract class ServerSchematicLoaderMixin {
@@ -38,15 +37,16 @@ public abstract class ServerSchematicLoaderMixin {
     public abstract SchematicTableBlockEntity getTable(Level world, BlockPos pos);
 
     @Unique
-    private final Set<String> betterroller$rollerBlueprintUploads = new HashSet<>();
+    private final Map<String, ItemStack> betterroller$rollerBlueprintUploads = new HashMap<>();
 
     @Inject(method = "handleNewUpload", at = @At("HEAD"))
     private void betterroller$rememberRollerUpload(ServerPlayer player, String schematic, long size, BlockPos pos,
                                                    CallbackInfo ci) {
         String playerSchematicId = betterroller$uploadId(player, schematic);
         SchematicTableBlockEntity table = getTable(player.getCommandSenderWorld(), pos);
-        if (table != null && table.inventory.getStackInSlot(0).is(ModItems.EMPTY_ROLLER_BLUEPRINT.get())) {
-            betterroller$rollerBlueprintUploads.add(playerSchematicId);
+        ItemStack input = table == null ? ItemStack.EMPTY : table.inventory.getStackInSlot(0);
+        if (betterroller$isRollerBlueprintTableInput(input)) {
+            betterroller$rollerBlueprintUploads.put(playerSchematicId, input.copyWithCount(1));
         } else {
             betterroller$rollerBlueprintUploads.remove(playerSchematicId);
         }
@@ -68,7 +68,8 @@ public abstract class ServerSchematicLoaderMixin {
     @Inject(method = "handleFinishedUpload", at = @At("HEAD"), cancellable = true)
     private void betterroller$finishRollerBlueprintUpload(ServerPlayer player, String schematic, CallbackInfo ci) {
         String playerSchematicId = betterroller$uploadId(player, schematic);
-        if (!betterroller$rollerBlueprintUploads.remove(playerSchematicId))
+        ItemStack originalInput = betterroller$rollerBlueprintUploads.remove(playerSchematicId);
+        if (originalInput == null)
             return;
 
         if (!activeUploads.containsKey(playerSchematicId))
@@ -99,7 +100,7 @@ public abstract class ServerSchematicLoaderMixin {
         table.finishUpload();
         Path path = betterroller$getUploadedSchematicPath(playerSchematicId);
         if (path == null || !betterroller$isRollerBlueprint(path)) {
-            table.inventory.setStackInSlot(0, new ItemStack(ModItems.EMPTY_ROLLER_BLUEPRINT.get()));
+            table.inventory.setStackInSlot(0, originalInput);
             player.displayClientMessage(Component.translatable("item.betterroller.roller_blueprint.not_roller_blueprint")
                     .withStyle(ChatFormatting.RED), false);
             betterroller$deleteUploadedFile(path);
@@ -107,6 +108,13 @@ public abstract class ServerSchematicLoaderMixin {
         }
 
         table.inventory.setStackInSlot(1, RollerBlueprintItem.create(schematic, player.getGameProfile().getName()));
+    }
+
+    @Unique
+    private static boolean betterroller$isRollerBlueprintTableInput(ItemStack stack) {
+        return stack.is(ModItems.EMPTY_ROLLER_BLUEPRINT.get())
+                || stack.is(ModItems.ROLLER_BLUEPRINT_AND_QUILL.get())
+                || stack.is(ModItems.ROLLER_BLUEPRINT.get());
     }
 
     @Unique
