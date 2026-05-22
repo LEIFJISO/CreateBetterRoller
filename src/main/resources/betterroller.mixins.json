@@ -6,6 +6,7 @@
     "RollerBlockEntityMixin",
     "RollerMovementBehaviourMixin",
     "SchematicTableInputSlotMixin",
+    "SchematicTableMenuMixin",
     "ServerSchematicLoaderMixin"
   ],
   "injectors": {
