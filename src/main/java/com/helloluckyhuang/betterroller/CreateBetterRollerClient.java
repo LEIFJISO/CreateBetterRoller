@@ -1,9 +1,11 @@
 package com.helloluckyhuang.betterroller;
 
+import com.helloluckyhuang.betterroller.ponder.BetterRollerPonderPlugin;
 import com.helloluckyhuang.betterroller.registry.ModItems;
 import com.simibubi.create.foundation.item.ItemDescription;
 import com.simibubi.create.foundation.item.TooltipModifier;
 import net.createmod.catnip.lang.FontHelper;
+import net.createmod.ponder.foundation.PonderIndex;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.item.Item;
 import net.neoforged.api.distmarker.Dist;
@@ -32,6 +34,7 @@ public class CreateBetterRollerClient {
         // Some client setup code
         CreateBetterRoller.LOGGER.info("HELLO FROM CLIENT SETUP");
         CreateBetterRoller.LOGGER.info("MINECRAFT NAME >> {}", Minecraft.getInstance().getUser().getName());
+        PonderIndex.addPlugin(new BetterRollerPonderPlugin());
         event.enqueueWork(() -> {
             registerCreateTooltip(ModItems.EMPTY_ROLLER_BLUEPRINT.get());
             registerCreateTooltip(ModItems.ROLLER_BLUEPRINT_AND_QUILL.get());
