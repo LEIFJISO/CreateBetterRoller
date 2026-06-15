@@ -34,6 +34,7 @@ import org.lwjgl.glfw.GLFW;
 public class RollerBlueprintAndQuillHandler {
     private final Object selectionOutline = new Object();
     private final Object heightOutline = new Object();
+    private final Object centerAxisOutline = new Object();
 
     public BlockPos firstPos;
     public BlockPos secondPos;
@@ -41,6 +42,8 @@ public class RollerBlueprintAndQuillHandler {
     private BlockPos selectedHeightPos;
     private Direction selectedFace;
     private Integer heightOffset;
+    private byte extensionAxis;
+    private Integer centerAxisOffset;
     private int range = 10;
 
     public boolean mouseScrolled(double delta) {
@@ -78,6 +81,7 @@ public class RollerBlueprintAndQuillHandler {
         secondPos = BlockPos.containing(bb.maxX, bb.maxY, bb.maxZ);
         if (heightOffset != null)
             heightOffset = clampHeightOffset(heightOffset);
+        centerAxisOffset = null;
 
         LocalPlayer player = Minecraft.getInstance().player;
         if (player != null) {
@@ -100,11 +104,17 @@ public class RollerBlueprintAndQuillHandler {
             return false;
 
         if (player.isShiftKeyDown()) {
+            if (heightOffset != null && centerAxisOffset == null) {
+                centerAxisOffset = -1;
+                player.displayClientMessage(Component.translatable(
+                        "item.betterroller.roller_blueprint_and_quill.center_default"), true);
+                return true;
+            }
             discard();
             return true;
         }
 
-        if (secondPos != null && heightOffset != null) {
+        if (secondPos != null && heightOffset != null && centerAxisOffset != null) {
             Minecraft.getInstance().setScreen(new RollerBlueprintNameScreen(this));
             return true;
         }
@@ -129,16 +139,59 @@ public class RollerBlueprintAndQuillHandler {
             return true;
         }
 
-        if (selectedHeightPos == null) {
+        if (heightOffset == null) {
+            if (selectedHeightPos == null) {
+                player.displayClientMessage(Component.translatable(
+                        "item.betterroller.roller_blueprint_and_quill.no_target"), true);
+                return true;
+            }
+            heightOffset = RollerBlueprintAndQuillItem.getHeightOffset(firstPos, secondPos, selectedHeightPos);
             player.displayClientMessage(Component.translatable(
-                    "item.betterroller.roller_blueprint_and_quill.no_target"), true);
+                    "item.betterroller.roller_blueprint_and_quill.height", heightOffset), true);
             return true;
         }
 
-        heightOffset = RollerBlueprintAndQuillItem.getHeightOffset(firstPos, secondPos, selectedHeightPos);
-        player.displayClientMessage(Component.translatable(
-                "item.betterroller.roller_blueprint_and_quill.height", heightOffset), true);
+        if (centerAxisOffset == null) {
+            if (selectedHeightPos == null) {
+                player.displayClientMessage(Component.translatable(
+                        "item.betterroller.roller_blueprint_and_quill.no_target"), true);
+                return true;
+            }
+            centerAxisOffset = RollerBlueprintAndQuillItem.getCenterAxisOffset(
+                    firstPos, secondPos, selectedHeightPos, extensionAxis);
+            player.displayClientMessage(Component.translatable(
+                    "item.betterroller.roller_blueprint_and_quill.center_axis", centerAxisOffset), true);
+            return true;
+        }
+
         return true;
+    }
+
+    public void toggleExtensionDirection() {
+        if (!isActive() || firstPos == null || secondPos == null || heightOffset == null)
+            return;
+
+        extensionAxis = (byte) ((extensionAxis + 1) % 3);
+
+        boolean hadCenterAxis = centerAxisOffset != null;
+        centerAxisOffset = null;
+
+        LocalPlayer player = Minecraft.getInstance().player;
+        if (player == null)
+            return;
+
+        String key = switch (extensionAxis) {
+            case 1 -> "item.betterroller.roller_blueprint_and_quill.extension_x";
+            case 2 -> "item.betterroller.roller_blueprint_and_quill.extension_z";
+            default -> "item.betterroller.roller_blueprint_and_quill.extension_auto";
+        };
+
+        if (hadCenterAxis) {
+            player.displayClientMessage(Component.translatable(
+                    "item.betterroller.roller_blueprint_and_quill.extension_reset", Component.translatable(key)), true);
+        } else {
+            player.displayClientMessage(Component.translatable(key), true);
+        }
     }
 
     public void discard() {
@@ -147,6 +200,8 @@ public class RollerBlueprintAndQuillHandler {
         secondPos = null;
         selectedFace = null;
         heightOffset = null;
+        extensionAxis = 0;
+        centerAxisOffset = null;
         if (player != null) {
             player.displayClientMessage(Component.translatable(
                     "item.betterroller.roller_blueprint_and_quill.cleared"), true);
@@ -175,10 +230,17 @@ public class RollerBlueprintAndQuillHandler {
                     .colored(0x6fc56f)
                     .lineWidth(1 / 16f);
         }
+
+        AABB centerAxisBox = getCenterAxisBox();
+        if (centerAxisBox != null) {
+            Outliner.getInstance().chaseAABB(centerAxisOutline, centerAxisBox)
+                    .colored(0xc5a868)
+                    .lineWidth(1 / 16f);
+        }
     }
 
     public void saveSchematic(String name) {
-        if (firstPos == null || secondPos == null || heightOffset == null)
+        if (firstPos == null || secondPos == null || heightOffset == null || centerAxisOffset == null)
             return;
 
         Minecraft minecraft = Minecraft.getInstance();
@@ -187,7 +249,8 @@ public class RollerBlueprintAndQuillHandler {
             return;
 
         SchematicExport.SchematicExportResult result = RollerBlueprintNbt.saveSchematic(
-                CreatePaths.SCHEMATICS_DIR, name, false, minecraft.level, firstPos, secondPos, heightOffset);
+                CreatePaths.SCHEMATICS_DIR, name, false, minecraft.level, firstPos, secondPos, heightOffset,
+                extensionAxis, centerAxisOffset);
         if (result == null) {
             player.displayClientMessage(Component.translatable("item.betterroller.roller_blueprint_and_quill.failed")
                     .withStyle(ChatFormatting.RED), true);
@@ -201,6 +264,8 @@ public class RollerBlueprintAndQuillHandler {
         selectedHeightPos = null;
         selectedFace = null;
         heightOffset = null;
+        extensionAxis = 0;
+        centerAxisOffset = null;
     }
 
     private void updateSelectedPos() {
@@ -279,6 +344,39 @@ public class RollerBlueprintAndQuillHandler {
         BoundingBox bounds = BoundingBox.fromCorners(firstPos, secondPos);
         int y = bounds.minY() + Mth.clamp(offset, 0, bounds.getYSpan());
         return new AABB(bounds.minX(), y, bounds.minZ(), bounds.maxX() + 1, y + 1, bounds.maxZ() + 1);
+    }
+
+    private AABB getCenterAxisBox() {
+        if (firstPos == null || secondPos == null || heightOffset == null)
+            return null;
+
+        BoundingBox bounds = BoundingBox.fromCorners(firstPos, secondPos);
+        boolean lateralIsZ = RollerBlueprintAndQuillItem.isLateralZ(firstPos, secondPos, extensionAxis);
+
+        if (centerAxisOffset != null) {
+            if (centerAxisOffset < 0)
+                return getCenterAxisLayerBox(bounds, lateralIsZ, -1);
+            return getCenterAxisLayerBox(bounds, lateralIsZ, centerAxisOffset);
+        }
+
+        if (selectedHeightPos == null)
+            return null;
+
+        int previewOffset = RollerBlueprintAndQuillItem.getCenterAxisOffset(
+                firstPos, secondPos, selectedHeightPos, extensionAxis);
+        return getCenterAxisLayerBox(bounds, lateralIsZ, previewOffset);
+    }
+
+    private AABB getCenterAxisLayerBox(BoundingBox bounds, boolean lateralIsZ, int offset) {
+        if (lateralIsZ) {
+            int pos = (offset < 0) ? bounds.minZ() + bounds.getZSpan() / 2 : bounds.minZ() + offset;
+            pos = Mth.clamp(pos, bounds.minZ(), bounds.maxZ());
+            return new AABB(bounds.minX(), bounds.minY(), pos, bounds.maxX() + 1, bounds.maxY() + 1, pos + 1);
+        } else {
+            int pos = (offset < 0) ? bounds.minX() + bounds.getXSpan() / 2 : bounds.maxX() - offset;
+            pos = Mth.clamp(pos, bounds.minX(), bounds.maxX());
+            return new AABB(pos, bounds.minY(), bounds.minZ(), pos + 1, bounds.maxY() + 1, bounds.maxZ() + 1);
+        }
     }
 
     private int clampHeightOffset(int offset) {

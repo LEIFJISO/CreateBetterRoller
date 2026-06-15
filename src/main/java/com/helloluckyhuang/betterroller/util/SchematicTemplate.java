@@ -33,12 +33,20 @@ public class SchematicTemplate {
     }
 
     protected int heightOffset = -1;
+    protected byte extensionAxis = 0;
+    protected int centerOffset = -1;
 
     public SchematicTemplate(Path path, int heightOffset) {
         this(path, heightOffset, true);
     }
 
     public SchematicTemplate(Path path, int heightOffset, boolean searchDeck) {
+        this(path, heightOffset, searchDeck, (byte) 0, -1);
+    }
+
+    public SchematicTemplate(Path path, int heightOffset, boolean searchDeck, byte extensionAxis, int centerOffset) {
+        this.extensionAxis = extensionAxis;
+        this.centerOffset = centerOffset;
         try (DataInputStream stream = new DataInputStream(new BufferedInputStream(
                 new GZIPInputStream(Files.newInputStream(path, StandardOpenOption.READ))))) {
             CompoundTag rootTag = NbtIo.read(stream, NbtAccounter.create(0x20000000L));
@@ -78,15 +86,12 @@ public class SchematicTemplate {
         return -(heightOffset + 1);
     }
 
-    // 坐标系原点在z方向中心方块的方块坐标处
     public BlockState getBlockState(double x, double y, double z) {
-        // 映射回原始体素坐标
-        // 原始X坐标由曲线参数决定
         int originalX = Math.floorMod((int) Math.floor(x), getWidth());
 
-        // 原始Y和Z坐标由局部坐标决定（考虑网格中心）
-        int originalY = (int) Math.ceil(y + heightOffset);  // 从路面高度计y坐标
-        int originalZ = (int) Math.floor(z + getDepth() / 2.0);
+        int originalY = (int) Math.ceil(y + heightOffset);
+        double effectiveCenter = (centerOffset >= 0) ? centerOffset + 0.5 : getDepth() / 2.0;
+        int originalZ = (int) Math.floor(z + effectiveCenter);
 
         // 重复最底层方块
         if (originalY < 0)
@@ -117,19 +122,20 @@ public class SchematicTemplate {
     private VoxelGrid parseStructureNBT(CompoundTag rootTag) {
         if (rootTag == null) return null;
 
-        // 读取基本信息
         ListTag sizeTag = rootTag.getList("size", Tag.TAG_INT);
         int x = sizeTag.getInt(0), y = sizeTag.getInt(1), z = sizeTag.getInt(2);
         BlockPos size = new BlockPos(x, y, z);
-        boolean rotateZToX = z > x;
+        boolean rotateZToX = switch (extensionAxis) {
+            case 1 -> false;
+            case 2 -> true;
+            default -> z > x;
+        };
 
-        // 解析调色板
         List<BlockState> palette = parsePalette(rootTag.getList("palette", Tag.TAG_COMPOUND));
         if (rotateZToX)
             palette = rotatePalette(palette, Rotation.COUNTERCLOCKWISE_90);
 
-        // 解析方块数据并构建体素网格
-        int[][][] voxelGrid = parseBlocks(rootTag.getList("blocks", Tag.TAG_COMPOUND), size);
+        int[][][] voxelGrid = parseBlocks(rootTag.getList("blocks", Tag.TAG_COMPOUND), size, rotateZToX);
 
         if (rotateZToX)
             size = new BlockPos(size.getZ(), size.getY(), size.getX());
@@ -233,10 +239,9 @@ public class SchematicTemplate {
     /**
      * 解析方块数据并构建体素网格
      */
-    private int[][][] parseBlocks(ListTag blocksTag, BlockPos size) {
+    private int[][][] parseBlocks(ListTag blocksTag, BlockPos size, boolean rotateZToX) {
         int[][][] voxelGrid = new int[size.getX()][size.getY()][size.getZ()];
 
-        // 初始化网格为 -1（空气）
         for (int x = 0; x < size.getX(); x++) {
             for (int y = 0; y < size.getY(); y++) {
                 for (int z = 0; z < size.getZ(); z++) {
@@ -245,26 +250,22 @@ public class SchematicTemplate {
             }
         }
 
-        // 填充实际方块
         for (int i = 0; i < blocksTag.size(); i++) {
             CompoundTag blockTag = blocksTag.getCompound(i);
 
-            // 读取位置
             ListTag posTag = blockTag.getList("pos", Tag.TAG_INT);
             int x = posTag.getInt(0);
             int y = posTag.getInt(1);
             int z = posTag.getInt(2);
 
-            // 读取调色板索引
             int state = blockTag.getInt("state");
 
-            // 确保位置在范围内
             if (x >= 0 && x < size.getX() && y >= 0 && y < size.getY() && z >= 0 && z < size.getZ()) {
                 voxelGrid[x][y][z] = state + 1;
             }
         }
 
-        if (size.getZ() > size.getX()) {
+        if (rotateZToX) {
             voxelGrid = rotateZToPositiveX(voxelGrid);
         }
 

@@ -24,11 +24,16 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.zip.GZIPInputStream;
 
 public class RollerBlueprintNbt {
     public static final String ROAD_SURFACE_POSITION_KEY = "BetterRollerRoadSurfacePosition";
+    public static final String EXTENSION_AXIS_KEY = "BetterRollerExtensionAxis";
+    public static final String CENTER_OFFSET_KEY = "BetterRollerCenterOffset";
+
+    public record BlueprintMetadata(int roadSurfacePosition, byte extensionAxis, int centerOffset) {}
 
     private RollerBlueprintNbt() {
     }
@@ -50,9 +55,30 @@ public class RollerBlueprintNbt {
         return OptionalInt.of(tag.getInt(ROAD_SURFACE_POSITION_KEY));
     }
 
+    public static byte getExtensionAxis(CompoundTag tag) {
+        if (!tag.contains(EXTENSION_AXIS_KEY, Tag.TAG_BYTE))
+            return 0;
+        return tag.getByte(EXTENSION_AXIS_KEY);
+    }
+
+    public static int getCenterOffset(CompoundTag tag) {
+        if (!tag.contains(CENTER_OFFSET_KEY, Tag.TAG_INT))
+            return -1;
+        return tag.getInt(CENTER_OFFSET_KEY);
+    }
+
+    public static Optional<BlueprintMetadata> readMetadata(Path path) throws IOException {
+        CompoundTag tag = read(path);
+        OptionalInt rsp = getRoadSurfacePosition(tag);
+        if (rsp.isEmpty())
+            return Optional.empty();
+        return Optional.of(new BlueprintMetadata(rsp.getAsInt(), getExtensionAxis(tag), getCenterOffset(tag)));
+    }
+
     public static SchematicExport.SchematicExportResult saveSchematic(Path dir, String fileName, boolean overwrite,
-                                                                      Level level, BlockPos first, BlockPos second,
-                                                                      int roadSurfacePosition) {
+                                                                       Level level, BlockPos first, BlockPos second,
+                                                                       int roadSurfacePosition,
+                                                                       byte extensionAxis, int centerOffset) {
         BoundingBox bb = BoundingBox.fromCorners(first, second);
         BlockPos origin = new BlockPos(bb.minX(), bb.minY(), bb.minZ());
         BlockPos bounds = new BlockPos(bb.getXSpan(), bb.getYSpan(), bb.getZSpan());
@@ -64,6 +90,8 @@ public class RollerBlueprintNbt {
         SchematicAndQuillItem.clampGlueBoxes(level,
                 new AABB(Vec3.atLowerCornerOf(origin), Vec3.atLowerCornerOf(origin.offset(bounds))), data);
         data.putInt(ROAD_SURFACE_POSITION_KEY, roadSurfacePosition);
+        data.putByte(EXTENSION_AXIS_KEY, extensionAxis);
+        data.putInt(CENTER_OFFSET_KEY, centerOffset);
 
         if (fileName.isEmpty())
             fileName = CreateLang.translateDirect("schematicAndQuill.fallbackName").getString();

@@ -41,6 +41,7 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
 import java.util.function.BiConsumer;
@@ -413,17 +414,20 @@ public abstract class RollerMovementBehaviourMixin {
             return false;
         }
 
-        OptionalInt heightOffset = createBetterRoller211$readRoadSurfacePosition(path);
-        if (heightOffset.isEmpty()) {
+        Optional<RollerBlueprintNbt.BlueprintMetadata> metadata = createBetterRoller211$readMetadata(path);
+        if (metadata.isEmpty()) {
             this.createBetterRoller211$template = null;
             this.createBetterRoller211$schematicName = "";
             return false;
         }
 
+        RollerBlueprintNbt.BlueprintMetadata meta = metadata.get();
         long modifiedTime = createBetterRoller211$getLastModifiedTime(path);
-        String schematicName = path + ":" + owner + ":" + schematic + ":" + heightOffset.getAsInt() + ":" + modifiedTime;
+        String schematicName = path + ":" + owner + ":" + schematic + ":" + meta.roadSurfacePosition()
+                + ":" + meta.extensionAxis() + ":" + meta.centerOffset() + ":" + modifiedTime;
         if (!schematicName.equals(this.createBetterRoller211$schematicName)) {
-            this.createBetterRoller211$template = new SchematicTemplate(path, heightOffset.getAsInt(), false);
+            this.createBetterRoller211$template = new SchematicTemplate(
+                    path, meta.roadSurfacePosition(), false, meta.extensionAxis(), meta.centerOffset());
             this.createBetterRoller211$schematicName = schematicName;
         }
         return true;
@@ -450,11 +454,11 @@ public abstract class RollerMovementBehaviourMixin {
     }
 
     @Unique
-    private OptionalInt createBetterRoller211$readRoadSurfacePosition(Path path) {
+    private Optional<RollerBlueprintNbt.BlueprintMetadata> createBetterRoller211$readMetadata(Path path) {
         try {
-            return RollerBlueprintNbt.readRoadSurfacePosition(path);
+            return RollerBlueprintNbt.readMetadata(path);
         } catch (Exception e) {
-            return OptionalInt.empty();
+            return Optional.empty();
         }
     }
 
