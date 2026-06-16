@@ -147,7 +147,7 @@ public abstract class RollerMovementBehaviourMixin {
     private boolean createBetterRoller211$paveSchematic(MovementContext context, BlockPos pos, CurveRoute route,
                                                         SchematicTemplate structureTemplate, Level world) {
         final boolean[] placedAnyBlock = {false};
-        createBetterRoller211$forEachSchematicTarget(pos, route, structureTemplate, world, (blockPos, blockState) -> {
+        createBetterRoller211$forEachSchematicTarget(pos, route, structureTemplate, world, context.motion, (blockPos, blockState) -> {
             if (createBetterRoller211$myTryFill(context, blockPos, blockState))
                 placedAnyBlock[0] = true;
         });
@@ -156,12 +156,24 @@ public abstract class RollerMovementBehaviourMixin {
 
     @Unique
     private void createBetterRoller211$forEachSchematicTarget(BlockPos pos, CurveRoute route,
-                                                              SchematicTemplate structureTemplate, Level world,
-                                                              BiConsumer<BlockPos, BlockState> consumer) {
+                                                               SchematicTemplate structureTemplate, Level world,
+                                                               Vec3 actualMotion,
+                                                               BiConsumer<BlockPos, BlockState> consumer) {
         if (structureTemplate == null)
             return;
         if (structureTemplate.getHeightOffset() == -1)
             return;
+
+        boolean rotated = structureTemplate.isRotated();
+        Vec3 forwardVec = createBetterRoller211$getForwardVec(structureTemplate.getForwardDirection(), rotated);
+        Vec3 formulaDir = rotated ? new Vec3(-1, 0, 0) : new Vec3(0, 0, 1);
+        Vec3 intrinsicBinormal = forwardVec.cross(new Vec3(0, 1, 0));
+        boolean baseFlip = intrinsicBinormal.dot(formulaDir) < 0;
+
+        Vec3 actualBinormal = null;
+        Vec3 horizontalMotion = new Vec3(actualMotion.x, 0, actualMotion.z);
+        if (horizontalMotion.lengthSqr() > 1e-6)
+            actualBinormal = horizontalMotion.normalize().cross(new Vec3(0, 1, 0));
 
         for (int x = -1; x < 2; x++) {
             for (int z = -1; z < 2; z++) {
@@ -175,6 +187,12 @@ public abstract class RollerMovementBehaviourMixin {
                 Vec3 normal0 = frame.normal0;
                 Vec3 binormal0 = frame.binormal0;
 
+                boolean tangentReversed = actualBinormal != null && binormal0.dot(actualBinormal) < 0;
+                boolean flipLateral = tangentReversed ^ baseFlip;
+
+                Vec3 correctedTangent = tangentReversed ? frame.tangent0.scale(-1) : frame.tangent0;
+                Rotation rotation = createBetterRoller211$relativeRotation(forwardVec, correctedTangent);
+
                 double localX = route.getPatternDistance(frame);
 
                 for (int oy = structureTemplate.getLowerBound(); oy <= structureTemplate.getUpperBound(); oy++) {
@@ -185,10 +203,10 @@ public abstract class RollerMovementBehaviourMixin {
                     Vec3 vec = testPoint.subtract(nearest0);
                     double localY = vec.dot(normal0) - 0.15;
                     double localZ = vec.dot(binormal0);
+                    if (flipLateral) localZ = -localZ;
 
                     BlockState blockState = createBetterRoller211$rotateBlockState(
-                            structureTemplate.getBlockState(localX, localY, localZ),
-                            frame.tangent0);
+                            structureTemplate.getBlockState(localX, localY, localZ), rotation);
                     if (createBetterRoller211$shouldTryPlace(blockState, world, blockPos))
                         consumer.accept(blockPos, blockState);
                 }
@@ -204,10 +222,10 @@ public abstract class RollerMovementBehaviourMixin {
                     Vec3 vec = testPoint.subtract(nearest0);
                     double localY = vec.dot(normal0) - 0.15;
                     double localZ = vec.dot(binormal0);
+                    if (flipLateral) localZ = -localZ;
 
                     BlockState blockState = createBetterRoller211$rotateBlockState(
-                            structureTemplate.getBlockState(localX, localY, localZ),
-                            frame.tangent0);
+                            structureTemplate.getBlockState(localX, localY, localZ), rotation);
                     if (createBetterRoller211$shouldTryPlace(blockState, world, blockPos))
                         consumer.accept(blockPos, blockState);
                 }
@@ -223,28 +241,25 @@ public abstract class RollerMovementBehaviourMixin {
     }
 
     @Unique
-    private static BlockState createBetterRoller211$rotateBlockState(BlockState blockState, Vec3 tangent) {
-        if (blockState == null || tangent == null || tangent.lengthSqr() < 1.0E-6)
+    private static BlockState createBetterRoller211$rotateBlockState(BlockState blockState, Rotation rotation) {
+        if (blockState == null || rotation == Rotation.NONE)
             return blockState;
-
-        Rotation rotation = createBetterRoller211$rotationFromPositiveX(tangent);
-        if (rotation == Rotation.NONE)
-            return blockState;
-
         return new StructureTransform(BlockPos.ZERO, Direction.Axis.Y, rotation, Mirror.NONE).apply(blockState);
     }
 
     @Unique
-    private static Rotation createBetterRoller211$rotationFromPositiveX(Vec3 targetDirection) {
-        Vec3 target = createBetterRoller211$horizontalUnit(targetDirection);
-        if (target == null)
-            return Rotation.NONE;
+    private static int createBetterRoller211$quarterTurns(Vec3 direction) {
+        Vec3 h = new Vec3(direction.x, 0, direction.z);
+        if (h.lengthSqr() < 1.0E-6)
+            return 0;
+        h = h.normalize();
+        return Math.floorMod((int) Math.round(Math.atan2(h.z, h.x) / (Math.PI / 2.0)), 4);
+    }
 
-        double crossY = target.z;
-        double dot = target.x;
-        int quarterTurns = Math.floorMod((int) Math.round(Math.atan2(crossY, dot) / (Math.PI / 2.0)), 4);
-
-        return switch (quarterTurns) {
+    @Unique
+    private static Rotation createBetterRoller211$relativeRotation(Vec3 from, Vec3 to) {
+        int rel = Math.floorMod(createBetterRoller211$quarterTurns(to) - createBetterRoller211$quarterTurns(from), 4);
+        return switch (rel) {
             case 1 -> Rotation.CLOCKWISE_90;
             case 2 -> Rotation.CLOCKWISE_180;
             case 3 -> Rotation.COUNTERCLOCKWISE_90;
@@ -253,11 +268,14 @@ public abstract class RollerMovementBehaviourMixin {
     }
 
     @Unique
-    private static Vec3 createBetterRoller211$horizontalUnit(Vec3 vec) {
-        Vec3 horizontal = new Vec3(vec.x, 0, vec.z);
-        if (horizontal.lengthSqr() < 1.0E-6)
-            return null;
-        return horizontal.normalize();
+    private static Vec3 createBetterRoller211$getForwardVec(byte forwardDirection, boolean rotated) {
+        return switch (forwardDirection) {
+            case 0 -> new Vec3(1, 0, 0);
+            case 1 -> new Vec3(-1, 0, 0);
+            case 2 -> new Vec3(0, 0, 1);
+            case 3 -> new Vec3(0, 0, -1);
+            default -> rotated ? new Vec3(0, 0, 1) : new Vec3(1, 0, 0);
+        };
     }
 
     @Unique
@@ -267,7 +285,7 @@ public abstract class RollerMovementBehaviourMixin {
                                                                                Level world) {
         List<BlockPos> positions = new ArrayList<>();
         Set<BlockPos> seen = new HashSet<>();
-        createBetterRoller211$forEachSchematicTarget(pos, route, structureTemplate, world, (blockPos, blockState) -> {
+        createBetterRoller211$forEachSchematicTarget(pos, route, structureTemplate, world, context.motion, (blockPos, blockState) -> {
             if (!seen.add(blockPos))
                 return;
             if (createBetterRoller211$needsBreakingBeforeFill(context, blockPos, blockState))
@@ -424,10 +442,12 @@ public abstract class RollerMovementBehaviourMixin {
         RollerBlueprintNbt.BlueprintMetadata meta = metadata.get();
         long modifiedTime = createBetterRoller211$getLastModifiedTime(path);
         String schematicName = path + ":" + owner + ":" + schematic + ":" + meta.roadSurfacePosition()
-                + ":" + meta.extensionAxis() + ":" + meta.centerOffset() + ":" + modifiedTime;
+                + ":" + meta.extensionAxis() + ":" + meta.centerOffset()
+                + ":" + meta.forwardDirection() + ":" + modifiedTime;
         if (!schematicName.equals(this.createBetterRoller211$schematicName)) {
             this.createBetterRoller211$template = new SchematicTemplate(
-                    path, meta.roadSurfacePosition(), false, meta.extensionAxis(), meta.centerOffset());
+                    path, meta.roadSurfacePosition(), false, meta.extensionAxis(), meta.centerOffset(),
+                    meta.forwardDirection());
             this.createBetterRoller211$schematicName = schematicName;
         }
         return true;

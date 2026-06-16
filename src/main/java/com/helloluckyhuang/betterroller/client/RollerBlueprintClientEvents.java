@@ -14,6 +14,8 @@ public class RollerBlueprintClientEvents {
     @SubscribeEvent
     public static void onClientTick(ClientTickEvent.Post event) {
         HANDLER.tick();
+        while (ModKeys.TOGGLE_FORWARD_DIRECTION.consumeClick())
+            HANDLER.toggleForwardDirection();
         while (ModKeys.TOGGLE_EXTENSION_DIRECTION.consumeClick())
             HANDLER.toggleExtensionDirection();
     }

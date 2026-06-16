@@ -35,18 +35,30 @@ public class SchematicTemplate {
     protected int heightOffset = -1;
     protected byte extensionAxis = 0;
     protected int centerOffset = -1;
+    protected byte forwardDirection = -1;
+    protected boolean rotated = false;
+
+    public byte getForwardDirection() {
+        return forwardDirection;
+    }
+
+    public boolean isRotated() {
+        return rotated;
+    }
 
     public SchematicTemplate(Path path, int heightOffset) {
         this(path, heightOffset, true);
     }
 
     public SchematicTemplate(Path path, int heightOffset, boolean searchDeck) {
-        this(path, heightOffset, searchDeck, (byte) 0, -1);
+        this(path, heightOffset, searchDeck, (byte) 0, -1, (byte) -1);
     }
 
-    public SchematicTemplate(Path path, int heightOffset, boolean searchDeck, byte extensionAxis, int centerOffset) {
+    public SchematicTemplate(Path path, int heightOffset, boolean searchDeck, byte extensionAxis, int centerOffset,
+                             byte forwardDirection) {
         this.extensionAxis = extensionAxis;
         this.centerOffset = centerOffset;
+        this.forwardDirection = forwardDirection;
         try (DataInputStream stream = new DataInputStream(new BufferedInputStream(
                 new GZIPInputStream(Files.newInputStream(path, StandardOpenOption.READ))))) {
             CompoundTag rootTag = NbtIo.read(stream, NbtAccounter.create(0x20000000L));
@@ -130,6 +142,7 @@ public class SchematicTemplate {
             case 2 -> true;
             default -> z > x;
         };
+        this.rotated = rotateZToX;
 
         List<BlockState> palette = parsePalette(rootTag.getList("palette", Tag.TAG_COMPOUND));
         if (rotateZToX)

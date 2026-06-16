@@ -44,6 +44,7 @@ public class RollerBlueprintAndQuillHandler {
     private Integer heightOffset;
     private byte extensionAxis;
     private Integer centerAxisOffset;
+    private Byte forwardDirection;
     private int range = 10;
 
     public boolean mouseScrolled(double delta) {
@@ -161,6 +162,13 @@ public class RollerBlueprintAndQuillHandler {
                     firstPos, secondPos, selectedHeightPos, extensionAxis);
             player.displayClientMessage(Component.translatable(
                     "item.betterroller.roller_blueprint_and_quill.center_axis", centerAxisOffset), true);
+            if (forwardDirection == null) {
+                player.displayClientMessage(Component.translatable(
+                        "item.betterroller.roller_blueprint_and_quill.forward_hint"), false);
+                player.displayClientMessage(Component.translatable(
+                        "item.betterroller.roller_blueprint_and_quill.forward_warning")
+                        .withStyle(ChatFormatting.YELLOW), false);
+            }
             return true;
         }
 
@@ -175,6 +183,7 @@ public class RollerBlueprintAndQuillHandler {
 
         boolean hadCenterAxis = centerAxisOffset != null;
         centerAxisOffset = null;
+        forwardDirection = null;
 
         LocalPlayer player = Minecraft.getInstance().player;
         if (player == null)
@@ -194,6 +203,42 @@ public class RollerBlueprintAndQuillHandler {
         }
     }
 
+    public void toggleForwardDirection() {
+        if (!isActive() || firstPos == null || secondPos == null || heightOffset == null)
+            return;
+
+        boolean lateralIsZ = RollerBlueprintAndQuillItem.isLateralZ(firstPos, secondPos, extensionAxis);
+
+        if (forwardDirection == null) {
+            forwardDirection = lateralIsZ ? (byte) 0 : (byte) 2;
+        } else if (forwardDirection == 0) {
+            forwardDirection = (byte) 1;
+        } else if (forwardDirection == 1) {
+            forwardDirection = null;
+        } else if (forwardDirection == 2) {
+            forwardDirection = (byte) 3;
+        } else {
+            forwardDirection = null;
+        }
+
+        LocalPlayer player = Minecraft.getInstance().player;
+        if (player == null)
+            return;
+
+        if (forwardDirection == null) {
+            player.displayClientMessage(Component.translatable(
+                    "item.betterroller.roller_blueprint_and_quill.forward_auto"), true);
+        } else {
+            String dirKey = switch (forwardDirection) {
+                case 0 -> "item.betterroller.roller_blueprint_and_quill.forward_east";
+                case 1 -> "item.betterroller.roller_blueprint_and_quill.forward_west";
+                case 2 -> "item.betterroller.roller_blueprint_and_quill.forward_south";
+                default -> "item.betterroller.roller_blueprint_and_quill.forward_north";
+            };
+            player.displayClientMessage(Component.translatable(dirKey), true);
+        }
+    }
+
     public void discard() {
         LocalPlayer player = Minecraft.getInstance().player;
         firstPos = null;
@@ -202,6 +247,7 @@ public class RollerBlueprintAndQuillHandler {
         heightOffset = null;
         extensionAxis = 0;
         centerAxisOffset = null;
+        forwardDirection = null;
         if (player != null) {
             player.displayClientMessage(Component.translatable(
                     "item.betterroller.roller_blueprint_and_quill.cleared"), true);
@@ -248,9 +294,11 @@ public class RollerBlueprintAndQuillHandler {
         if (minecraft.level == null || player == null)
             return;
 
+        byte resolvedForward = resolveForwardDirection(player);
+
         SchematicExport.SchematicExportResult result = RollerBlueprintNbt.saveSchematic(
                 CreatePaths.SCHEMATICS_DIR, name, false, minecraft.level, firstPos, secondPos, heightOffset,
-                extensionAxis, centerAxisOffset);
+                extensionAxis, centerAxisOffset, resolvedForward);
         if (result == null) {
             player.displayClientMessage(Component.translatable("item.betterroller.roller_blueprint_and_quill.failed")
                     .withStyle(ChatFormatting.RED), true);
@@ -266,6 +314,19 @@ public class RollerBlueprintAndQuillHandler {
         heightOffset = null;
         extensionAxis = 0;
         centerAxisOffset = null;
+        forwardDirection = null;
+    }
+
+    private byte resolveForwardDirection(LocalPlayer player) {
+        if (forwardDirection != null)
+            return forwardDirection;
+        boolean lateralIsZ = RollerBlueprintAndQuillItem.isLateralZ(firstPos, secondPos, extensionAxis);
+        Vec3 look = player.getLookAngle();
+        if (lateralIsZ) {
+            return (byte) (look.x >= 0 ? 0 : 1);
+        } else {
+            return (byte) (look.z >= 0 ? 2 : 3);
+        }
     }
 
     private void updateSelectedPos() {
